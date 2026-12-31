@@ -282,6 +282,7 @@ dialog::backdrop { background:#0f272c50; }
 .branch-lines { display:flex; flex-wrap:wrap; gap:5px; margin-top:8px; }
 .branch-line { font-size:12px; padding:3px 8px; min-height:28px; color:var(--deep); background:#e9f6f2; border-radius:6px; }
 .branch-line:hover { text-decoration:underline; }
+.case-guidance { padding:8px 10px; background:#fff7e6; border-left:3px solid #bf762b; line-height:1.75; }
 @media(max-width:700px) {
   .tabs:has([data-pane="parallel"]:not([hidden])) { padding-inline:12px; justify-content:flex-start; gap:0 12px; }
   .tabs:has([data-pane="parallel"]:not([hidden])) button { min-height:40px; }

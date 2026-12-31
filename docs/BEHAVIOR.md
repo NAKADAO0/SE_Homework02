@@ -43,6 +43,12 @@ python -m se02 check --source draft.py --acceptance examples/acceptance/sum.json
 
 这个命令不访问模型，也不创建工作流记录。加 `--json` 可读取用例 ID、状态和原因。全部通过返回 0，存在失败或受阻用例返回 3。在线任务启用本机验收后，编码和修复角色会提前收到关于函数结构和语法的约束。独立用例仍只在本机求值。
 
+若出现 `unsupported`，工作台的“功能验收”和命令行会提示部分常见写法的位置。点击行号可定位到对应版本。命令行 JSON 的可选字段 `guidance` 最多列出三个建议检查的位置。行号来自静态扫描，执行时可能未经过该分支。建议不会改变保存的结果或放宽下载条件。
+
+- 乘法仅支持两个整数。用 `[0 for _ in range(n)]` 构造固定长度的列表，避免 `[0] * n`。栈可用 `stack = []`、`stack.append(item)` 和 `stack.pop()`，弹出前先检查栈是否为空。
+- 浮点除法超出范围。仅在需要向下取整时使用 `//`，不得为通过检查改变题目的运算含义。
+- 函数依赖外部模块时，请按实际需求决定能否用内置操作表达，必要时保留原实现并人工核对。
+
 ## 支持的 Python 范围
 
 [受限解释器](../src/se02/acceptance/interpreter.py)只接受一个同名的普通函数，允许文件说明字符串。函数可使用赋值、分支、`for` 和 `while` 循环、跳出和继续、比较、整数四则中的加减乘与整除、取余、索引、切片、列表、集合和字典的基本操作。常用内置函数包括 `sum`、`range`、`len`、`min`、`max`、`sorted`，循环支持 `enumerate` 和 `reversed`。完整操作见[语法检查](../src/se02/acceptance/syntax.py)与[值操作](../src/se02/acceptance/values.py)。

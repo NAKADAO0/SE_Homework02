@@ -136,6 +136,41 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(set(shape["changes"]), set(fixed["changes"]))
         self.assertNotIn(code.source, prompt)
 
+    def test_bounded_roles_receive_supported_alternatives_without_private_data(self):
+        mock = MockProvider("repair_pass")
+        code = CodingAgent(mock).run(AgentInput(task=TASK))
+        report = ReviewAgent(mock).run(AgentInput(task=TASK, code=code))
+        for agent, context in (
+            (CodingAgent(mock), AgentInput(task=TASK)),
+            (RepairAgent(mock), AgentInput(task=TASK, code=code, review=report)),
+        ):
+            prompt = agent._prompt(replace(context, bounded_python=True))
+            self.assertIn("append", prompt)
+            self.assertIn("pop", prompt)
+            self.assertIn("sequence repetition", prompt)
+            self.assertIn("integer", prompt)
+            self.assertNotIn(TASK.description, prompt)
+            self.assertNotIn("sequence repetition", agent._prompt(context))
+
+    def test_related_model_and_local_issues_keep_separate_change_entries(self):
+        mock = MockProvider("repair_pass")
+        code = CodingAgent(mock).run(AgentInput(task=TASK))
+        report = ReviewAgent(mock).run(AgentInput(task=TASK, code=code))
+        context = AgentInput(task=TASK, code=code, review=report)
+        fix = RepairAgent(mock).run(context).to_dict()
+        local = replace(report.issues[0], issue_id="BEHAVIOR_1")
+        merged = replace(report, issues=(*report.issues, local))
+        combined = replace(context, review=merged, bounded_python=True)
+        provider = ResponseProvider(json.dumps(fix))
+        with self.assertRaisesRegex(ValidationError, "every review issue"):
+            RepairAgent(provider).run(combined)
+        prompt = provider.requests[0].system_prompt
+        self.assertIn("same edit", prompt)
+        shape = json.loads(prompt.split("OUTPUT SHAPE\n")[-1])
+        self.assertEqual(list(shape["changes"]), [i.issue_id for i in merged.issues])
+        fix["changes"][local.issue_id] = "同时修复相同原因引起的边界问题。"
+        RepairAgent(ResponseProvider(json.dumps(fix))).run(combined)
+
     def test_invalid_context_never_calls_provider(self):
         p = ResponseProvider("{}")
         with self.assertRaises(ValidationError):

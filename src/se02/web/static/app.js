@@ -82,7 +82,7 @@ function canChange() {
   return app.mode === "task" && app.graph && studio.selectedOrder(app.graph).join(",")==="coder,analyst";
 }
 
-const cases = createCaseEditor({$, el, entry, showError,
+const cases = createCaseEditor({$, el, entry, showError, focusEvidence,
   changed: () => app.run ? reset(app.mode) : updateControls(),
   busy: () => app.busy,
 });
