@@ -43,6 +43,7 @@
             <option value="direct_pass">首次审查通过</option>
             <option value="always_reject">持续退回</option>
             <option value="call_failure">模拟调用失败</option>
+            <option value="repair_failure">修复时中断</option>
           </select>
         </div>
         <div id="demo-desc" class="description">
@@ -87,6 +88,10 @@
         <h2 id="run-title">工作流预览</h2>
         <span id="status" role="status">尚未运行</span>
         <span id="run-info"></span>
+      </div>
+      <div id="recovery" hidden>
+        <span id="recovery-note"></span>
+        <button type="button" class="light" id="resume-run">从中断处继续</button>
       </div>
       <ol class="track" id="steps" aria-label="工作流步骤"></ol>
       <div class="panes">

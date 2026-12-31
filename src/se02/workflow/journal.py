@@ -38,10 +38,12 @@ class RunJournal:
         self.store.save_state(candidate)
         self.state = candidate
 
-    def prepare(self, task: Task, plan: RunPlan) -> None:
+    def prepare(self, task: Task, plan: RunPlan, *, resumed_from: str | None = None,
+                reused_nodes: tuple[str, ...] = ()) -> None:
         self.task_ref = self.store.save_task(task)
         self._artifacts.append(self.task_ref)
-        metadata = RunMetadata(run_id=self.store.run_id, workflow_version=__version__, plan=plan)
+        metadata = RunMetadata(run_id=self.store.run_id, workflow_version=__version__, plan=plan,
+                               resumed_from=resumed_from, reused_nodes=reused_nodes)
         self._artifacts.append(self.store.save_run_metadata(metadata))
         self._save(self.state)
 

@@ -59,9 +59,17 @@ class RunMetadata(Contract):
     run_id: str
     workflow_version: str
     plan: RunPlan
+    resumed_from: str | None = field(default=None, metadata={"omit_default": True})
+    reused_nodes: tuple[str, ...] = field(default=(), metadata={"omit_default": True})
 
     def validate(self):
         identifier(self.run_id, "run_id")
+        if self.resumed_from is not None:
+            identifier(self.resumed_from, "resumed_from")
+            if self.resumed_from == self.run_id:
+                raise ValidationError("a run cannot resume itself")
+        elif self.reused_nodes:
+            raise ValidationError("reused nodes require a source run")
         parts = self.workflow_version.split(".")
         if len(parts) != 3 or not all(p.isascii() and p.isdecimal() for p in parts):
             raise ValidationError("workflow_version: expected major.minor.patch")

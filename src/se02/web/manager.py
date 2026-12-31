@@ -15,11 +15,12 @@ from se02.config import Settings
 from se02.domain import CodeArtifact, ExecutionEvent, Task, ValidationError
 from .projection import completed_view, public_event
 from se02.providers import MockProvider
+from se02.providers.mock import SCENARIOS
+from se02.workflow.recovery import load_recovery
 from se02.workflow import Workflow, WorkflowConfig
 
-INTERRUPTED = 'Server restarted before completion; resume is not supported.'
+INTERRUPTED = 'Server interrupted the run. Only a verified checkpoint can resume.'
 ID = re.compile(r'[a-f0-9]{32}\Z')
-SCENARIOS = {'direct_pass','repair_pass','always_reject','call_failure'}
 TERMINAL = {'succeeded','failed','needs_attention'}
 
 
@@ -113,7 +114,12 @@ class JobManager:
                 required = {'id','title','task','mode','scenario','status','created_at','repair_count','current_node','core_run_id','error','result','max_repairs'}
                 if not isinstance(job, dict) or type(job.get("with_analyst", False)) is not bool:
                     continue
-                names = set(job) - {"with_analyst"}
+                names = set(job) - {"with_analyst", "recovery"}
+                if "recovery" in job:
+                    origin = job["recovery"]
+                    if (not isinstance(origin, dict) or set(origin) != {"job", "run", "task"}
+                            or any(not isinstance(v, str) or not ID.fullmatch(v) for v in origin.values())):
+                        continue
                 if names not in (required, required | {"filename", "uploaded_source"}) or job["id"] != path.stem:
                     continue
                 if job['mode'] not in ('http','mock') or job['scenario'] not in SCENARIOS or job['status'] not in TERMINAL | {'pending','running'}:
@@ -142,7 +148,43 @@ class JobManager:
             return {'runs':[self.safe({**{k:j[k] for k in ('id','title','status','mode','scenario','created_at','repair_count')},'filename':j.get('filename')})
                 for j in sorted(self._jobs.values(), key=lambda j:j['created_at'], reverse=True)]}
 
+    def _checkpoint(self, job):
+        if job["status"] != "failed" or not job.get("core_run_id"):
+            raise ApiError(400, "Only failed jobs with saved progress can resume")
+        if job["mode"] == "http" and not self.config()["live_available"]:
+            raise ApiError(400, "Configure the model before retrying an online job")
+        try:
+            task_id = job.get("recovery", {}).get("task", job["id"])
+            original_task = Task(task_id=task_id, description=job["task"])
+            folder = self._artifact(job, "state.json").parent
+            record, _ = load_recovery(folder, credential=self._secret, expected_task=original_task)
+            plan = record.metadata.plan
+            if (plan.max_repairs != job["max_repairs"] or plan.review_checks
+                    or plan.with_analyst != job.get("with_analyst", False)
+                    or (plan.entry == "upload") != ("uploaded_source" in job)
+                    or (plan.entry == "upload" and record.versions[0].source != job["uploaded_source"])):
+                raise ValidationError("checkpoint differs from this job")
+            if job["error"] != INTERRUPTED and record.state.status != job["status"]:
+                raise ValidationError("unexpected checkpoint status")
+            return {"job": job["id"], "run": record.state.run_id, "task": task_id}
+        except (OSError, ValueError, TypeError, RecursionError, OverflowError):
+            raise ApiError(400, "The checkpoint cannot be verified") from None
+
+    def _retry(self, identifier):
+        with self._lock:
+            if not isinstance(identifier, str) or identifier not in self._jobs:
+                raise ApiError(404, "Run not found")
+            previous = deepcopy(self._jobs[identifier])
+        origin = self._checkpoint(previous)
+        # A retry removes the simulated outage. The original demonstration retains its failure.
+        if previous["mode"] == "mock" and previous["scenario"] in {"call_failure", "repair_failure"}:
+            previous["scenario"] = "repair_pass"
+        previous["recovery"] = origin
+        return self._enqueue(previous)
+
     def submit(self, body):
+        if isinstance(body, dict) and set(body) == {"resume"}:
+            return self._retry(body["resume"])
         allowed = {"task", "mode", "scenario", "max_repairs", "filename", "source", "with_analyst"}
         if not isinstance(body, dict) or set(body) - allowed:
             raise ApiError(400,'Unknown request fields or invalid JSON object')
@@ -186,17 +228,21 @@ class JobManager:
             raise ApiError(400, str(error)) from None
         if mode == 'http' and not self.config()['live_available']:
             raise ApiError(400,'Real model is not configured; set server configuration and SE02_API_KEY')
+        job = {"title": description.strip().splitlines()[0][:80], "task": description,
+               "mode": mode, "scenario": scenario, "max_repairs": repairs}
+        if with_analyst:
+            job["with_analyst"] = True
+        if uploaded:
+            job.update(title=filename, filename=filename, uploaded_source=source)
+        return self._enqueue(job)
+
+    def _enqueue(self, job):
         with self._lock:
             if self._active is not None:
-                raise ApiError(409,'A workflow is already running')
+                raise ApiError(409, "A workflow is already running")
             identifier = uuid4().hex
-            job = {'id':identifier,'title':description.strip().splitlines()[0][:80],'task':description,'mode':mode,
-                'scenario':scenario,'status':'pending','created_at':datetime.now(timezone.utc).isoformat(),
-                'repair_count':0,'current_node':None,'core_run_id':None,'error':None,'result':None,'max_repairs':repairs}
-            if with_analyst:
-                job["with_analyst"] = True
-            if uploaded:
-                job.update(title=filename, filename=filename, uploaded_source=source)
+            job.update(id=identifier, status="pending", created_at=datetime.now(timezone.utc).isoformat(),
+                       repair_count=0, current_node=None, core_run_id=None, error=None, result=None)
             try:
                 self._save(job)
             except OSError:
@@ -219,11 +265,22 @@ class JobManager:
                     if event.node.startswith('repair_') and event.status != 'skipped':
                         job['repair_count'] = max(job['repair_count'],int(event.node.split('_')[1]))
                     self._save(job)
-            result = Workflow(provider, root=self._directory('artifacts',identifier), on_event=event_callback).run(
-                Task(task_id=identifier, description=job["task"]),
-                WorkflowConfig(max_repairs=job["max_repairs"], with_analyst=job.get("with_analyst", False)),
-                initial_code=CodeArtifact(artifact_id='upload-'+identifier,version=1,source=job['uploaded_source'],
-                    explanation='Original uploaded Python source') if 'uploaded_source' in job else None)
+            workflow = Workflow(provider, root=self._directory("artifacts", identifier), on_event=event_callback)
+            if "recovery" in job:
+                origin = job["recovery"]
+                folder = self._directory("artifacts", origin["job"], origin["run"])
+                task = Task(task_id=origin["task"], description=job["task"])
+                result = workflow.resume(folder, credential=self._secret, expected_task=task)
+            else:
+                code = None
+                if "uploaded_source" in job:
+                    code = CodeArtifact(artifact_id="upload-" + identifier, version=1,
+                                        source=job["uploaded_source"], explanation="Original uploaded Python source")
+                result = workflow.run(
+                    Task(task_id=identifier, description=job["task"]),
+                    WorkflowConfig(max_repairs=job["max_repairs"], with_analyst=job.get("with_analyst", False)),
+                    initial_code=code,
+                )
             with self._lock:
                 job.update(core_run_id=result.state.run_id, status=result.state.status,repair_count=result.state.repair_count,
                     current_node=result.state.current_node,error='Workflow failed; inspect the timeline.' if result.state.error else None,
@@ -279,6 +336,13 @@ class JobManager:
                         plan=None, workflow_version=None, filename=job.get("filename"),
                         inspection=None, events=[], versions=[], reviews=[], review=None,
                         messages=[], fixes=[], diff="")
+        snapshot["can_resume"] = False
+        if job["status"] == "failed":
+            try:
+                self._checkpoint(job)
+                snapshot["can_resume"] = True
+            except ApiError:
+                pass
         if job["status"] == "failed" and job["result"] is None and job["error"] == INTERRUPTED:
             return self.safe(snapshot)
         try:
@@ -292,7 +356,7 @@ class JobManager:
                 raise ValueError("Missing run identifier")
         except (OSError, ValueError, ApiError, TypeError, RecursionError, OverflowError):
             if job["status"] in TERMINAL:
-                snapshot.update(status="failed", result=None,
+                snapshot.update(status="failed", result=None, can_resume=False,
                                 error="Stored artifacts are incomplete or invalid; download is unavailable.")
         return self.safe(snapshot)
 

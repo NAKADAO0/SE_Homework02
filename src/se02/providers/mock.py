@@ -1,13 +1,14 @@
 """Deterministic sum-task fixtures, not a general code generator/reviewer."""
 
 import json
-from typing import Literal
+from typing import Literal, get_args
 
 from se02.domain import (AcceptanceCase, AcceptancePlan, CaseAssessment, CodeArtifact, FixResult,
                          ProviderError, ReviewIssue, ReviewReport, ValidationError)
 from .base import ProviderRequest
 
-Scenario = Literal["direct_pass", "repair_pass", "always_reject", "call_failure"]
+Scenario = Literal["direct_pass", "repair_pass", "always_reject", "call_failure", "repair_failure"]
+SCENARIOS = get_args(Scenario)
 GOOD_CODE = "def total(values):\n    return sum(values)\n"
 BAD_CODE = "def total(values):\n    return sum(values) if values else None\n"
 
@@ -40,14 +41,14 @@ class MockProvider:
     """Pure request-based fixtures: no global counters, network calls or retries."""
 
     def __init__(self, scenario: Scenario = "direct_pass"):
-        if scenario not in ("direct_pass", "repair_pass", "always_reject", "call_failure"):
+        if scenario not in SCENARIOS:
             raise ValidationError("unknown mock scenario")
         self.scenario = scenario
 
     def complete(self, request: ProviderRequest) -> str:
         if not isinstance(request, ProviderRequest):
             raise ValidationError("expected ProviderRequest")
-        if self.scenario == "call_failure":
+        if self.scenario == "call_failure" or (self.scenario == "repair_failure" and request.role == "fixer"):
             raise ProviderError("Injected offline mock call failure", retryable=False)
         if request.role == "analyst":
             result = _sum_plan(request.task.task_id)

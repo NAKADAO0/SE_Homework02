@@ -139,6 +139,23 @@ def check_analyst(page, *, upload):
     expect(page.locator("#download")).to_be_enabled()
 
 
+def check_recovery(page):
+    page.locator("#scenario").select_option("repair_failure")
+    page.locator("#send-task").click()
+    expect(page.locator("#status")).to_have_text("执行失败")
+    expect(page.locator("#download")).to_be_disabled()
+    expect(page.locator("#resume-run")).to_be_enabled(timeout=3000)
+    page.locator("#resume-run").click()
+    expect(page.locator("#status")).to_have_text("审查通过")
+    expect(page.locator("#run-info")).to_contain_text("复用 3 个节点")
+    expect(page.locator("#steps li").first).to_contain_text("已复用")
+    expect(page.locator("#download")).to_be_enabled()
+    expect(page.locator("#resume-run")).to_be_hidden()
+    page.locator("#open-history").click()
+    expect(page.locator("#history-list")).to_contain_text("修复时中断")
+    page.locator("#close-history").click()
+
+
 def run(browser, upload):
     errors = []
     with tempfile.TemporaryDirectory() as work, local_server(work, upload=upload) as url:
@@ -155,6 +172,8 @@ def run(browser, upload):
             else:
                 check_scenarios(page)
             check_analyst(page, upload=upload)
+            if not upload:
+                check_recovery(page)
             assert not errors, errors
         finally:
             page.close()

@@ -85,6 +85,10 @@ select { background:#fff; min-height:44px; border:1px solid #d4dfe1;
 #status.failed,.tag.fail { color:#a43830; background:#fcebe6; }
 #status.running,#status.pending { color:#1e607c; background:#dfeffa; }
 #status.needs_attention { color:#8c540a; background:#ffedd2; }
+#recovery { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px;
+  padding:12px 16px; margin-bottom:15px; border-radius:11px; color:#744221; font-size:14px;
+  border:1px solid #f1d8bc; background:#fff6e8; }
+#resume-run { border-color:#dfc7ae; }
 .track { list-style:none; margin:0 0 20px; padding:0; display:flex; gap:23px; }
 .track li { background:#fff; border:1px solid var(--line); border-radius:12px; padding:16px;
   display:flex; align-items:center; position:relative; gap:13px; flex:1; min-width:0; }

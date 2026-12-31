@@ -1,7 +1,7 @@
 """One node at a time: construct inputs, invoke the role and save validated output."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Literal, overload
 
 from se02.agents import Agent, AgentInput, AgentOutput
@@ -18,6 +18,7 @@ class NodeRunner:
     agents: Mapping[Role, Agent]
     journal: RunJournal
     criteria: AcceptancePlan | None = None
+    reused: Mapping[str, AgentOutput] = field(default_factory=dict)
 
     @overload
     def _invoke(self, role: Literal["analyst"], context: AgentInput) -> AcceptancePlan: ...
@@ -37,8 +38,11 @@ class NodeRunner:
             self.journal.send("analyst", role, "criteria", self.journal.criteria_ref)
             context = replace(context, criteria=self.criteria)
         self.journal.start(version, repair_count=repair_count)
-        with attempt_scope(self.journal.attempt):
-            output = self.agents[role].run(context)
+        if self.journal.node in self.reused:
+            output = self.reused[self.journal.node]
+        else:
+            with attempt_scope(self.journal.attempt):
+                output = self.agents[role].run(context)
         # Custom agents have to honor the same role and version constraints.
         validate_output(role, output, context)
         return output

@@ -89,7 +89,7 @@ def _validate_outcome(record: RunArchive):
     if metadata:
         if metadata.run_id != state.run_id or state.repair_count > metadata.plan.max_repairs:
             raise ValidationError("Run metadata or repair budget is inconsistent")
-    if state.status == "failed":
+    if state.status in {"running", "failed"}:
         if state.repair_count not in (len(record.fixes), len(record.fixes) + 1):
             raise ValidationError("Invalid repair count for failed run")
         return
@@ -105,11 +105,28 @@ def _validate_outcome(record: RunArchive):
 
 
 def inspect_run(directory: str | Path) -> RunArchive:
-    """Read exactly one terminal run. Never import or execute a recorded source file."""
+    """Only completed or failed runs can be inspected for delivery."""
+    return _load(directory, recovery=False)
+
+
+def inspect_checkpoint(directory: str | Path) -> RunArchive:
+    """Load a verified prefix for an explicit restart. Never treat it as a final result."""
+    record = _load(directory, recovery=True)
+    if not record.task or not record.metadata or record.state.current_node == "setup":
+        raise ValidationError("a recovery checkpoint needs the task and run configuration")
+    if record.metadata.plan.entry == "upload" and not record.versions:
+        raise ValidationError("the original upload was not saved")
+    if "custom" in record.metadata.plan.review_checks:
+        raise ValidationError("custom review checks cannot be reconstructed")
+    return record
+
+
+def _load(directory: str | Path, *, recovery: bool) -> RunArchive:
     reader = RunReader(directory)
     state = RunState.from_dict(reader.document("state.json"))
-    if state.run_id != reader.root.name or state.status not in {"succeeded", "needs_attention", "failed"}:
-        raise ValidationError("Expected a terminal run in its own run directory")
+    allowed = {"failed", "running"} if recovery else {"succeeded", "needs_attention", "failed"}
+    if state.run_id != reader.root.name or state.status not in allowed:
+        raise ValidationError("unexpected run state or directory identity")
     task = Task.from_dict(reader.document("task.json")) if "task.json" in state.artifact_refs else None
     if task is None and not (state.status == "failed" and state.current_node == "setup"):
         raise ValidationError("Missing task")
@@ -123,7 +140,7 @@ def inspect_run(directory: str | Path) -> RunArchive:
         criteria = AcceptancePlan.from_dict(reader.document("criteria.json"))
         criteria.validate_for(task)
     elif metadata and metadata.plan.with_analyst and not (
-            state.status == "failed" and state.current_node in {"analyst", "setup"}):
+            state.status in {"failed", "running"} and state.current_node in {"analyst", "setup"}):
         raise ValidationError("missing acceptance plan")
     versions, reports, fixes = _outputs(reader, state, criteria)
     if versions and metadata and metadata.plan.with_analyst and criteria is None:

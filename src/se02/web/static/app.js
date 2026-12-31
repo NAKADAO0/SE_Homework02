@@ -11,7 +11,7 @@ const statuses = {
 };
 const scenarios = {
   repair_pass: "修复后通过", direct_pass: "首次审查通过",
-  always_reject: "持续退回", call_failure: "模拟调用失败",
+  always_reject: "持续退回", call_failure: "模拟调用失败", repair_failure: "修复时中断",
 };
 const roles = { user: "用户", analyst: "需求分析", coder: "编码", reviewer: "审查", fixer: "修复", workflow: "工作流" };
 const kinds = { task: "任务", criteria: "验收用例", code: "源码", review: "审查报告", fix: "修复记录" };
@@ -19,6 +19,7 @@ const previews = {
   repair_pass: ["coder", "review_0", "repair_1", "review_1"],
   direct_pass: ["coder", "review_0"],
   call_failure: ["coder"],
+  repair_failure: ["coder", "review_0", "repair_1"],
   always_reject: ["coder", "review_0", "repair_1", "review_1", "repair_2", "review_2"],
 };
 const pending = run => run && ["pending", "running"].includes(run.status);
@@ -91,6 +92,15 @@ function updateControls() {
   $("send-task").disabled = app.busy || !app.config || missingTask || (!demo && (!live || !valid));
   $("run-label").textContent = app.busy ? "运行中…" : demo ? "运行示例" : "上传并审查";
   $("open-history").disabled = app.busy;
+  const canResume = Boolean(app.run?.can_resume);
+  $("recovery").hidden = !canResume;
+  $("resume-run").hidden = !canResume;
+  $("resume-run").disabled = app.busy || !canResume;
+  if (canResume) {
+    $("recovery-note").textContent = app.run.mode === "mock"
+      ? "在新记录中接着运行，保留原记录并移除模拟故障。"
+      : "将向已配置的模型发送未完成步骤所需的内容，可能产生费用。原记录会保留。";
+  }
 }
 
 function nodeLabel(name) {
@@ -144,6 +154,7 @@ function renderSteps() {
       kind = review.verdict === "pass" ? "good" : "bad";
       detail = review.verdict === "pass" ? "通过" : "退回修改";
     }
+    if (run.inspection?.reused_nodes?.includes(event.node)) detail = "已复用";
     stage(event.node, kind, (version ? "v" + version + " · " : "") + detail);
   }
   if (!last.size && pending(run)) stage("setup", "busy", "正在准备任务");
@@ -258,8 +269,8 @@ function renderReviews(run) {
     $("detail").append(el("p", "warning", "已用完修复次数，最后一版未通过。请人工检查审查意见。"));
   }
   if (run.status === "failed") {
-    const message = run.inspection
-      ? nodeLabel(run.current_node) + "节点未完成，可查看事件记录。"
+    const message = run.can_resume
+      ? nodeLabel(run.current_node) + "节点未完成，可从上方继续。"
       : "运行中断或保存的记录未通过核验，已停用下载。";
     $("detail").append(el("p", "warning", message));
   }
@@ -336,10 +347,11 @@ function renderDetail() {
         always_reject: "每轮审查都会退回代码。观察工作流如何在修复次数耗尽时停止，并保留最后一轮意见。",
         direct_pass: "初稿满足示例要求。审查通过后将跳过修复，终稿与初稿相同。",
         call_failure: "模拟首次模型请求失败。工作流会保存失败节点，并停用终稿下载。",
+        repair_failure: "初审后模拟修复服务中断。点击“从中断处继续”可以复用初稿和已有意见，继续修复与复审。",
       };
       const scenario = $("scenario").value;
       const noRepairs = Number($("max-repairs").value) === 0;
-      const note = noRepairs && ["repair_pass", "always_reject"].includes(scenario)
+      const note = noRepairs && ["repair_pass", "always_reject", "repair_failure"].includes(scenario)
         ? "修复上限为 0。初稿在空输入时出错，审查退回后将直接转为待人工处理。" : notes[scenario];
       entry("这次要检查什么").append(el("p", "", note));
       const block = entry("验收条件");
@@ -385,6 +397,7 @@ function render() {
     parts.push(run.mode === "mock" ? "离线示例" : "在线模型");
     parts.push("修复 " + run.repair_count + "/" + run.max_repairs + " 次");
     parts.push(run.versions.length + " 个版本");
+    if (run.inspection?.resumed_from) parts.push("复用 " + run.inspection.reused_nodes.length + " 个节点");
     parts.push("记录 " + run.id.slice(0, 7));
   }
   $("run-info").textContent = parts.join("　·　");
@@ -476,21 +489,26 @@ async function buildRequest() {
   return body;
 }
 
-$("composer").addEventListener("submit", async event => {
-  event.preventDefault();
-  if (app.busy || $("send-task").disabled) return;
+async function submitRun(retry = false) {
+  if (app.busy || (retry ? !app.run?.can_resume : $("send-task").disabled)) return;
   app.busy = true;
   showError();
   updateControls();
   try {
-    const { id } = await request("/api/runs", await buildRequest());
+    const { id } = await request("/api/runs", retry ? {resume: app.run.id} : await buildRequest());
     await readRun(id);
   } catch (error) {
     app.busy = false;
     updateControls();
     showError(error.message);
   }
+}
+
+$("composer").addEventListener("submit", event => {
+  event.preventDefault();
+  submitRun();
 });
+$("resume-run").onclick = () => submitRun(true);
 
 $("use-demo").onclick = () => reset("demo");
 $("use-file").onclick = () => reset("file");

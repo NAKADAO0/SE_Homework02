@@ -13,6 +13,7 @@ from se02.config import load_config
 from se02.domain import CodeArtifact, Task, ValidationError
 from se02.domain.errors import DomainError
 from se02.providers import MockProvider
+from se02.providers.mock import SCENARIOS
 from se02.workflow import RunResult, Workflow, WorkflowConfig, check_python_syntax
 
 
@@ -38,7 +39,7 @@ def parser() -> CliParser:
                          help='derive acceptance cases before coding and trace them in every review')
         sub.add_argument('--config', help='TOML configuration file')
         sub.add_argument('--provider', choices=('http', 'mock'), default='mock' if command == 'demo' else None)
-        sub.add_argument('--scenario', choices=('direct_pass', 'repair_pass', 'always_reject', 'call_failure'), default='direct_pass')
+        sub.add_argument('--scenario', choices=SCENARIOS, default='direct_pass')
         sub.add_argument('--base-url')
         sub.add_argument('--model')
         sub.add_argument('--timeout', type=float)
@@ -48,6 +49,14 @@ def parser() -> CliParser:
         sub.add_argument('--output-dir')
         sub.add_argument('--json', action='store_true')
         sub.add_argument('--quiet', action='store_true', help='suppress progress on stderr')
+    resume = commands.add_parser("resume", help="retry a failed or interrupted run in a new directory")
+    resume.add_argument("directory", type=Path)
+    resume.add_argument("--provider", choices=("http", "mock"), required=True)
+    resume.add_argument("--config", type=Path, help="provider and storage settings")
+    resume.add_argument("--scenario", choices=SCENARIOS, default="repair_pass")
+    resume.add_argument("--output-dir")
+    resume.add_argument("--json", action="store_true")
+    resume.add_argument("--quiet", action="store_true")
     acm = commands.add_parser('acm-review', help='offline CSES 1643 review, repair and delivery')
     acm.add_argument('--source', required=True, help='UTF-8 CSES 1643 classroom submission')
     acm.add_argument('--output-dir', default='runs/maxsum')
@@ -155,6 +164,23 @@ def _run(args, safe) -> int:
     return _show_result(result, args, safe)
 
 
+def _resume(args, safe) -> int:
+    from se02.inspection.archive import inspect_checkpoint
+
+    try:
+        record = inspect_checkpoint(args.directory)
+    except (OSError, ValueError, RecursionError, OverflowError):
+        raise ValidationError("A consistent failed or interrupted checkpoint is required") from None
+    settings = load_config({"provider": args.provider, "output_dir": args.output_dir}, config_path=args.config)
+    provider = build_http_provider(settings) if args.provider == "http" else MockProvider(args.scenario)
+    checks = tuple(check_python_syntax for _ in record.metadata.plan.review_checks)
+    if not args.quiet:
+        print(safe(f"Resuming {record.state.current_node} in a new run"), file=sys.stderr)
+    workflow = Workflow(provider, root=settings.output_dir, review_checks=checks)
+    result = workflow.resume(args.directory, credential=settings.api_key, expected_task=record.task)
+    return _show_result(result, args, safe)
+
+
 def _inspect(args, safe) -> int:
     from se02.inspection import inspect_run
     from se02.inspection.summary import render_text, summarize
@@ -180,6 +206,8 @@ def main(argv=None) -> int:
         return rendered.replace(secret, '[REDACTED]') if secret else rendered
 
     try:
+        if args.command == "resume":
+            return _resume(args, safe)
         if args.command == "inspect":
             return _inspect(args, safe)
         if args.command == 'acm-review':

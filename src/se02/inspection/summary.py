@@ -22,7 +22,7 @@ def summarize(archive: RunArchive) -> dict:
         if archive.criteria is not None and report:
             versions[-1]["cases"] = {item.case_id: item.status for item in report.assessments}
     state, metadata = archive.state, archive.metadata
-    return {
+    summary = {
         "run_id": state.run_id,
         "workflow_version": metadata.workflow_version if metadata else None,
         "plan": metadata.plan.to_dict() if metadata else None,
@@ -40,6 +40,9 @@ def summarize(archive: RunArchive) -> dict:
             for event in archive.events if event.phase == "node" and event.status != "running"
         ],
     }
+    if metadata and metadata.resumed_from:
+        summary.update(resumed_from=metadata.resumed_from, reused_nodes=list(metadata.reused_nodes))
+    return summary
 
 
 def render_text(data: dict) -> str:
@@ -51,6 +54,8 @@ def render_text(data: dict) -> str:
         f'修复 {data["repair_count"]}/{budget}  消息 {data["message_count"]}  '
         f'模型请求尝试 {data["provider_attempts"]}',
     ]
+    if data.get("resumed_from"):
+        lines.append(f'恢复来源 {data["resumed_from"]} · 复用 {len(data["reused_nodes"])} 个节点')
     for item in data["versions"]:
         verdict = item["verdict"] or "尚未审查"
         labels = [f'v{item["version"]}', verdict, item["sha256"][:12]]
