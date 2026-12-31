@@ -9,7 +9,9 @@ FlowReview 可以直接修改一个文件、一组相关文件或整个 ZIP 项�
 | 从题面生成代码 | **在线需求** | 拖拽编排分析和编码的先后顺序，按审查结论决定后续节点 |
 | 不使用密钥体验协作 | **离线示例**或项目页的**运行离线样例** | 固定响应搭配实际工作流、检查和下载 |
 
-[文件上传与跨文件修改](docs/PROJECTS.md) · [独立功能验收](docs/BEHAVIOR.md) · [拖拽编排与分支决策](docs/DESIGNER.md) · [架构和数据契约](Design.md) · [使用文档](docs/CLI_GUIDE.md) · [验收用例](docs/ACCEPTANCE.md)
+[离线实操](docs/WALKTHROUGH.md) · [单文件与多文件实操](docs/FILE_EXAMPLES.md) · [架构与时序](Design.md) · [命令行说明](docs/CLI_GUIDE.md) · [验收矩阵](docs/ACCEPTANCE.md)
+
+![项目工作台展示运费项目的三份文件差异，订单入口补传会员身份后通过复审](docs/screenshots/project-review.png)
 
 ## 在浏览器中修改项目
 
@@ -80,9 +82,9 @@ python examples/parallel_review.py
 
 1. 选择“离线示例 → 修复后通过”，点“编排工作流”。选“先分析再编码”，把分析节点拖到编码节点上，观察箭头变为先编码、后分析。
 2. 选择“每轮人工确认”并“应用到工作台”。点“运行示例”，在第一次退回时检查源码和报告。确认修复后，打开“查看执行路径”核对两次审查。
-3. 把规则改为“仅严重问题”再运行。相同的 `major` 问题这次转人工，修复次数为 0，终稿不能下载。
+3. 把规则改为“仅严重问题”并应用。若已导入独立用例，先移除后再运行。此时主审的 `major` 问题会转人工，修复次数为 0，终稿不能下载。保留六条求和用例时，独立验收失败会引入 `blocker`，流程仍会修复。两种结果见[分流实操](docs/WALKTHROUGH.md)。
 
-可导出 JSON，用 `python -m se02 demo --scenario repair_pass --graph examples/flows/change.json` 运行配套的[流程图](examples/flows/change.json)。[编排指南](docs/DESIGNER.md)还给出在线需求变更与离线对照实验。上传单个 Python 文件会跳过编码角色。
+可导出 JSON，用 `python -m se02 demo --scenario repair_pass --graph examples/flows/change.json` 运行配套的[流程图](examples/flows/change.json)。[编排指南](docs/DESIGNER.md)还给出在线需求变更与离线对照实验。在 Python 工作台选择“上传代码”时，原稿直接进入审查，跳过编码角色。在项目工作台直接选择单个文件时仍会先分析再编码。
 
 ## 观察四个角色如何协作
 
@@ -134,30 +136,23 @@ python -m se02 inspect $run.run_dir --json
 
 `inspect` 按运行 ID 核对版本、审查、修复、消息和事件，读取已结束的目录。有独立用例时重新核对每轮求值记录。退出码 0 表示记录通过核对。实际工作流结果见摘要中的 `status`。输出不含题面和源码正文。
 
-## 快速运行的流程和输出
+## Python 工作流的执行与输出
 
 ```mermaid
 flowchart TD
-    T[任务描述] --> A{开启需求分析}
-    A -->|是| P[需求分析 Agent 生成验收用例]
-    P --> I{提供了原稿}
-    A -->|否| I
-    I -->|否| C[编码 Agent]
-    C --> V[保存当前版本]
-    I -->|是| V
-    V --> L{本地规则是否发现问题}
-    L -->|未启用或无问题| R[审查 Agent]
-    L -->|有问题| D{汇总本轮结果}
-    R --> D
-    V --> E[可选的本机用例]
-    V --> H[可选的并行核对角色]
+    T[题面与可选的需求分析] --> C[编码生成初稿]
+    C --> V[当前代码]
+    U[上传代码作为初稿] --> V
+    V --> R[前置规则与代码审查]
+    V --> E[可选的独立功能验收]
+    V --> H[可选的并行核对]
+    R --> D{汇总与分流}
     E --> D
     H --> D
-    D -->|退回| B{剩余额度和分流条件允许修复}
-    D -->|均通过| S[succeeded]
-    B -->|是| X[修复 Agent]
+    D -->|退回且允许修复| X[修复角色生成下一版]
     X --> V
-    B -->|否| N[needs_attention]
+    D -->|通过| S[交付终稿]
+    D -->|转人工或额度用尽| N[保留报告并停止]
 ```
 
 成功运行独立保存在各自的目录中。先读 `run.json` 核对软件版本、输入方式和允许的修复次数，再读 `state.json` 确认终态，沿 `messages.jsonl` 中的 `payload_ref` 找到对应版本。比较 `code/v1.py` 和 `code/v2.py`，再看 `reviews/review_0.json`、`fixes/fix_v2.json` 和 `reviews/review_1.json`。节点与模型尝试在 `events.jsonl` 中分开记录。使用编排图时还会记录每轮的分流目标和理由。运行失败会保留已完成的产物。

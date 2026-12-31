@@ -1,8 +1,38 @@
-# 验收与交付
+# 验收矩阵与交付
 
-自动测试使用固定响应和本机 HTTP 服务。下面的测试链接可以直接定位到对应实现。
+[运费项目与求和实操](WALKTHROUGH.md) · [直接上传案例](FILE_EXAMPLES.md) · [架构与时序](../Design.md) · [首页](../README.md)
 
-## 1. 核心验收用例
+自动测试使用固定响应或本机 HTTP 服务。以下矩阵把输入、可观察的结果和对应测试分开列出。页面上的“复审通过”只覆盖当前流程启用的检查，下载后的项目还要用自己的测试验证。
+
+## 文件与项目修改
+
+| 场景 | 操作或输入 | 通过条件 | 对应测试 |
+| --- | --- | --- | --- |
+| 直接选择一个文件 | 上传带 BOM 和 CRLF 的 `去重.py`，预览后提交 | 预览时不调用模型。复审通过后直接下载原名文件，编码和换行保留 | [文件直传](../tests/test_direct_files.py) · [输入与断言](FILE_EXAMPLES.md) |
+| 多文件共享一个任务 | 同时选择计费、调用、测试和两个原件，只勾选三个 Python 文件 | 计划涵盖三个相互依赖的文件。未选文本和二进制文件不进入模型请求，仍在完整包中 | [多文件范围](../tests/test_direct_files.py) · [调用与费率](FILE_EXAMPLES.md) |
+| ZIP 项目 | 运行离线运费样例，对照旧包与新包 | 分析、编码、集成复审、修复、再次复审依次发生。7 个文件中 3 个变化，4 个未变化，空目录仍在 | [样例](../tests/test_project_example.py) · [归档](../tests/test_project_archive.py) |
+| 重复或越界的路径 | 重名文件、目录冲突、ZIP 路径越界、链接、归档损坏、混选 ZIP 和普通文件 | 在调用模型前拒绝。合法的同名普通文件可分批添加并设置不同目录 | [输入检查](../tests/test_project_archive.py) · [浏览器](../scripts/check_workbench.py) |
+| 预览后输入发生变化 | 变更文件名、字节、顺序或提交未获准的路径 | 拒绝不一致的摘要或范围，不能覆盖未选文件 | [摘要与范围](../tests/test_direct_files.py) · [范围及上限](PROJECTS.md) |
+| 一批替换只有部分有效 | 返回不唯一、重叠或找不到的替换片段 | 整批不生效。允许返工时，修复角色仍收到最近一次有效快照 | [片段替换](../tests/test_project_edits.py) · [角色交接](../tests/test_project_agents.py) |
+| 模型通过，本机发现遗漏 | 修改函数签名，调用处缺少必填参数 | 集成检查仍能要求修复。额度用尽进入 `needs_attention`，有效差异可看，不能下载 | [集成复审](../tests/test_project_agents.py) · [项目接口](../tests/test_project_web.py) |
+| 查看差异与下载 | 切换“差异”“修改前”“修改后”，刷新后重新查看，再下载单个变更文件和完整 ZIP | 变更序号、旧行号与新行号能对应原文，单独下载的文件和包内成员字节一致 | [行号与换行](../tests/test_project_edits.py) · [下载核对](../tests/test_direct_files.py) |
+| 记录或下载包异常 | 更换归档、损坏差异文件、模拟模型异常 | 不返回未通过核验的文件，请求异常不会把服务凭据写入失败说明 | [存储和下载](../tests/test_project_web.py) |
+| 交付包中的文档 | 解压源码，从 [Desgin.md](../Desgin.md) 进入设计文档，再打开操作截图 | 正文仍由 [Design.md](../Design.md) 维护，兼容文件和图片可在包内找到 | [打包清单](../tests/test_packaging.py) · [解压检查](../tests/test_distribution.py) |
+
+## 按功能运行测试
+
+在仓库根目录先设置 `PYTHONPATH`。下列命令分别检查项目、直接上传、并行核对、工作流图和独立验收。使用 `discover -s tests` 可同时加载同目录的 HTTP 测试辅助模块。完整测试和浏览器命令在本文末尾。
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path .\src).Path
+python -m unittest discover -s tests -p "test_project*.py" -v
+python -m unittest discover -s tests -p "test_direct_files.py" -v
+python -m unittest discover -s tests -p "test_parallel*.py" -v
+python -m unittest discover -s tests -p "test_graph*.py" -v
+python -m unittest discover -s tests -p "test_acceptance*.py" -v
+```
+
+## 1. Python 工作流核心用例
 
 | 场景 | 对应测试 | 预期结果 |
 | --- | --- | --- |
@@ -38,6 +68,10 @@
 
 - [调度和结果核对](../tests/test_comparison.py)用线程同步屏障验证三组任务同时开始，比较初稿与验收标准，并区分上限为 0、无解和中断三种情况。
 - [网页对照测试](../tests/test_web_comparison.py)核对并发隔离、启动前写入失败、服务重启、单个分支损坏与独立恢复。浏览器测试切换各组结果，并核对下载权限。
+
+同一初稿的实际运行如图。主审和独立功能验收分别指出空输入错误，接口核对和复杂度分析没有阻止交付的发现。进入修复后，四路分别检查下一版。
+
+![并行核对页展示初稿四路结果、每路耗时和定位入口](screenshots/parallel-review.png)
 
 ## 2. 人工语义验收
 
@@ -100,4 +134,4 @@ python -m playwright install chromium --only-shell
 python scripts/check_workbench.py
 ```
 
-浏览器验收覆盖独立用例导入、版本切换、未通过时禁用下载、五种离线场景、零修复预算、桌面与窄屏、恢复历史记录、用例行号定位、故障恢复、从 v1 视图下载已通过复审的 v2、UTF-8 上传及原始字节保留。
+浏览器验收覆盖独立用例导入、版本切换、未通过时禁用下载、五种离线场景、零修复预算、桌面与窄屏、恢复历史记录、用例行号定位、故障恢复、从 v1 视图下载已通过复审的 v2、UTF-8 上传及原始字节保留。项目工作台还检查文件追加、相对目录、取消勾选、逐文件下载以及 ZIP 中未选内容的保留。
