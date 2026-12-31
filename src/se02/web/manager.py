@@ -136,7 +136,7 @@ class JobManager:
 
     def runs(self):
         with self._lock:
-            return {'runs':[self.safe({**{k:j[k] for k in ('id','title','status','mode','created_at','repair_count')},'filename':j.get('filename')})
+            return {'runs':[self.safe({**{k:j[k] for k in ('id','title','status','mode','scenario','created_at','repair_count')},'filename':j.get('filename')})
                 for j in sorted(self._jobs.values(), key=lambda j:j['created_at'], reverse=True)]}
 
     def submit(self, body):

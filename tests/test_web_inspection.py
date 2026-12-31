@@ -69,3 +69,13 @@ class WebInspectionTests(unittest.TestCase):
         self.assertNotIn("Injected offline", json.dumps(snapshot))
         with self.assertRaises(ApiError):
             manager.download(identifier)
+
+    def test_persistent_rejection_does_not_claim_success_in_change_notes(self):
+        manager, identifier, _ = self.done({"mode": "mock", "scenario": "always_reject", "max_repairs": 2})
+        self.assertEqual(manager.runs()["runs"][0]["scenario"], "always_reject")
+        snapshot = manager.snapshot(identifier)
+        self.assertEqual(snapshot["status"], "needs_attention")
+        self.assertEqual(len(snapshot["fixes"]), 2)
+        for repair in snapshot["fixes"]:
+            self.assertIn("保留原始缺陷", repair["changes"]["EMPTY_SUM"])
+        self.assertEqual(snapshot["versions"][0]["source"], snapshot["versions"][-1]["source"])
