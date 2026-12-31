@@ -255,6 +255,9 @@ dialog::backdrop { background:#0f272c50; }
 #case-count { color:var(--deep); background:var(--soft); border-radius:5px; padding:1px 5px;
   max-width:134px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #case-hint { margin-top:7px; }
+.case-syntax { font-size:13px; margin-top:8px; line-height:1.75; overflow-wrap:anywhere; }
+.case-syntax summary { cursor:pointer; font-weight:600; }
+.case-syntax p { margin:6px 0; }
 #open-cases[aria-expanded="true"] { border-color:var(--accent); color:var(--deep); }
 #behavior-status { white-space:nowrap; }
 .test-result dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:5px 13px;
@@ -269,4 +272,17 @@ dialog::backdrop { background:#0f272c50; }
   #behavior-status { font-size:11px; }
   .case-tools { gap:3px 8px; }
   .case-tools label { flex-basis:100%; }
+}
+
+.tabs:has([data-pane="parallel"]:not([hidden])) { justify-content:space-between; gap:4px 8px; flex-wrap:wrap; }
+.tabs:has([data-pane="parallel"]:not([hidden])) button { font-size:13px; min-height:48px; gap:3px; white-space:nowrap; }
+.review-branch svg { margin-top:10px; border-radius:4px; background:#edf2f2; display:block; }
+.review-branch line { stroke-width:6; stroke-linecap:round; stroke:#359c84; }
+.review-branch .rejected { stroke:#bf762b; }
+.branch-lines { display:flex; flex-wrap:wrap; gap:5px; margin-top:8px; }
+.branch-line { font-size:12px; padding:3px 8px; min-height:28px; color:var(--deep); background:#e9f6f2; border-radius:6px; }
+.branch-line:hover { text-decoration:underline; }
+@media(max-width:700px) {
+  .tabs:has([data-pane="parallel"]:not([hidden])) { padding-inline:12px; justify-content:flex-start; gap:0 12px; }
+  .tabs:has([data-pane="parallel"]:not([hidden])) button { min-height:40px; }
 }

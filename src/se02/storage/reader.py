@@ -11,7 +11,7 @@ MAX_BYTES = 2 * 1024 * 1024
 _LIMITS = {"messages.jsonl": 32, "events.jsonl": 128}
 _ALLOWED = re.compile(
     r"(?:task|task_update|run|state|criteria|acceptance)\.json|code/v[1-3]\.(?:py|json)|reviews/review_[0-2]\.json"
-    r"|checks/v[1-3]\.json|fixes/fix_v[23]\.json|messages/[a-f0-9]{32}\.json|(?:messages|events)\.jsonl"
+    r"|(?:checks|parallel)/v[1-3]\.json|fixes/fix_v[23]\.json|messages/[a-f0-9]{32}\.json|(?:messages|events)\.jsonl"
 )
 
 

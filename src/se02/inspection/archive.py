@@ -7,6 +7,7 @@ from se02.acceptance.evidence import Evidence, Suite
 from se02.acceptance.suite import encode
 from se02.domain import (AcceptancePlan, CodeArtifact, ExecutionEvent, FixResult, Message, ReviewReport,
                          RunState, Task, ValidationError)
+from se02.domain.parallel import ReviewInput, ReviewPanel
 from se02.domain.plan import RunMetadata
 from se02.storage.reader import RunReader
 from .timeline import validate_timeline
@@ -28,6 +29,7 @@ class RunArchive:
     updated_task: Task | None = None
     suite: Suite | None = None
     evidence: tuple[Evidence, ...] = ()
+    panels: tuple[ReviewPanel, ...] = ()
 
 
 def _messages(reader, state):
@@ -47,22 +49,34 @@ def _messages(reader, state):
     return tuple(messages)
 
 
-def _observations(reader, ref, suite, artifact, criteria, report):
+def _observations(reader, ref, suite, artifact, criteria):
     evidence = Evidence.from_dict(reader.document(ref))
     evidence.reviewer.validate_criteria(artifact, criteria)
     if criteria and evidence.reviewer.criteria_sha256 != criteria.digest():
         raise ValidationError("reviewer lacks the original criteria digest")
-    if evidence != Evidence.collect(artifact, suite, evidence.reviewer) or evidence.decision() != report:
+    expected = Evidence.collect(artifact, suite, evidence.reviewer, engine=evidence.engine)
+    if evidence != expected:
         raise ValidationError("Independent results do not match the saved function and cases")
     return evidence
 
 
-def _outputs(reader, state, criteria, late_analysis, suite):
+def _verified_panel(reader, ref, plan, ctx, evidence):
+    # Rebuild the saved join from data only. Inspection must never load extension code.
+    panel = ReviewPanel.from_dict(reader.document(ref))
+    expected = ReviewPanel.collect(ctx, plan.parallel_agents, plan.suite_sha256, panel.reviewer,
+                                   panel.findings, panel.spans)
+    if panel != expected or (evidence and evidence.reviewer != panel.reviewer):
+        raise ValidationError("Parallel review does not match the saved inputs and observations")
+    return panel
+
+
+def _outputs(reader, state, criteria, late_analysis, suite, plan, task):
     refs = state.artifact_refs
     known = ["task.json", "run.json", "acceptance.json", "task_update.json"]
     if not late_analysis:
         known.append("criteria.json")
-    versions, reports, fixes, evidence = [], [], [], []
+    versions, reports, fixes, evidence, panels = [], [], [], [], []
+    parallel = bool(plan and (plan.parallel_agents or plan.acceptance_engine == "bounded-python-v2"))
     for version in (1, 2, 3):
         path, meta = f"code/v{version}.py", f"code/v{version}.json"
         review = f"reviews/review_{version - 1}.json"
@@ -73,7 +87,10 @@ def _outputs(reader, state, criteria, late_analysis, suite):
         if version > 1:
             known.append(fix)
         check = f"checks/v{version}.json"
-        known.extend([check, review])
+        panel_ref = f"parallel/v{version}.json"
+        known.extend([check, panel_ref, review])
+        if (panel_ref in refs) != (parallel and review in refs):
+            raise ValidationError("Missing or orphaned parallel review")
         if (check in refs) != (suite is not None and review in refs):
             raise ValidationError("Missing or orphaned functional results")
         if path not in refs:
@@ -99,13 +116,22 @@ def _outputs(reader, state, criteria, late_analysis, suite):
             report.validate_criteria(artifact, criteria)
             if criteria is not None and report.criteria_sha256 != criteria.digest():
                 raise ValidationError("review lacks the original acceptance digest")
-            if suite is not None:
-                evidence.append(_observations(reader, check, suite, artifact, criteria, report))
+            observed = _observations(reader, check, suite, artifact, criteria) if suite else None
+            if observed:
+                evidence.append(observed)
+            expected = observed.decision() if observed else report
+            if parallel:
+                ctx = ReviewInput(task=task, initial=versions[0], code=artifact, criteria=criteria)
+                panel = _verified_panel(reader, panel_ref, plan, ctx, observed)
+                panels.append(panel)
+                expected = panel.decision(expected if observed else panel.reviewer)
+            if expected != report:
+                raise ValidationError("Saved review differs from the combined decision")
             reports.append(report)
     # Never open an arbitrary reference supplied by state.json.
     if tuple(name for name in known if reader.exists(name)) != refs:
         raise ValidationError("Artifact index does not match the published files")
-    return tuple(versions), tuple(reports), tuple(fixes), tuple(evidence)
+    return tuple(versions), tuple(reports), tuple(fixes), tuple(evidence), tuple(panels)
 
 
 def _validate_outcome(record: RunArchive):
@@ -184,7 +210,10 @@ def _load(directory: str | Path, *, recovery: bool) -> RunArchive:
     elif plan and plan.with_analyst and not (
             state.status in {"failed", "running"} and state.current_node in {"setup", *plan.intro}):
         raise ValidationError("missing acceptance plan")
-    versions, reports, fixes, evidence = _outputs(reader, state, criteria, late, suite)
+    versions, reports, fixes, evidence, panels = _outputs(
+        reader, state, criteria, late, suite, plan, updated or task)
+    if plan and any(item.engine != plan.acceptance_engine for item in evidence):
+        raise ValidationError("Acceptance engine differs from the frozen run plan")
     if plan and plan.with_analyst and criteria is None and (reports or (versions and not late)):
         raise ValidationError("missing analysis before a dependent step")
     if late and criteria and not versions:
@@ -194,7 +223,7 @@ def _load(directory: str | Path, *, recovery: bool) -> RunArchive:
     if not events or any(event.run_id != state.run_id for event in events):
         raise ValidationError("Missing events or event from another run")
     record = RunArchive(state, metadata, task, versions, reports, fixes, messages, events, criteria, updated,
-                        suite, evidence)
+                        suite, evidence, panels)
     _validate_outcome(record)
     validate_timeline(record)
     return record

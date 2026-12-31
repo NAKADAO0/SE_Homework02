@@ -6,7 +6,8 @@ from typing import Literal
 
 from .base import Contract, identifier
 from .errors import ValidationError
-from .graph import FlowGraph
+from .graph import FlowGraph, validate_parallel
+from .parallel import AgentSpec
 from .models import ReviewReport
 
 Decision = Literal["repair", "succeeded", "needs_attention"]
@@ -47,8 +48,17 @@ class RunPlan(Contract):
     graph: FlowGraph | None = field(default=None, metadata={"omit_default": True})
     amended: bool = field(default=False, metadata={"omit_default": True})
     suite_sha256: str | None = field(default=None, metadata={"omit_default": True})
+    parallel_agents: tuple[AgentSpec, ...] = field(default=(), metadata={"omit_default": True})
+    acceptance_engine: Literal["bounded-python-v1", "bounded-python-v2"] = field(
+        default="bounded-python-v1", metadata={"omit_default": True})
 
     def validate(self):
+        names = tuple(spec.role for spec in self.parallel_agents)
+        validate_parallel(names)
+        if self.graph and self.graph.parallel_agents != names:
+            raise ValidationError("The review branches do not match the graph")
+        if self.suite_sha256 is None and self.acceptance_engine != "bounded-python-v1":
+            raise ValidationError("An acceptance engine requires a suite")
         if self.suite_sha256 is not None and not re.fullmatch(r"[a-f0-9]{64}", self.suite_sha256):
             raise ValidationError("Invalid acceptance digest")
         if self.graph and (self.graph.max_repairs != self.max_repairs or self.graph.entry != self.entry

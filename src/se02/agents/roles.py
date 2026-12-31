@@ -27,7 +27,15 @@ class _RoleAgent:
         self.provider = provider
 
     def _prompt(self, context: AgentInput) -> str:
-        return self.system_prompt + (self.criteria_prompt if context.criteria else "")
+        prompt = self.system_prompt + (self.criteria_prompt if context.criteria else "")
+        if context.bounded_python and self.role in ("coder", "fixer"):
+            prompt += (
+                " Bounded Python checks are enabled. Write just one ordinary pure function with positional "
+                "parameters. Use simple loops, conditionals, integer arithmetic, indexing and flat lists. "
+                "Avoid imports, recursion, generators with yield, lambdas, decorators, I/O, arbitrary "
+                "attributes and extra entry points. Do not hard-code examples or claim check results."
+            )
+        return prompt
 
     def run(self, agent_input: AgentInput):
         if not isinstance(agent_input, AgentInput):
@@ -103,6 +111,29 @@ class ReviewAgent(_RoleAgent):
         "When status is missed, issue_id must identify an issue listed in this review and verdict must be fail. "
         "Recheck these field rules for each item. Never change the criteria or include a digest."
     )
+
+    def _prompt(self, context: AgentInput) -> str:
+        text = super()._prompt(context)
+        if context.code is None:
+            return text
+        shape = {
+            "artifact_version": "<integer from code.version>",
+            "verdict": "<pass or fail>",
+            "issues": [{"issue_id": "<ID>", "severity": "<blocker, major or minor>",
+                        "description": "<中文问题>", "suggestion": "<中文修改建议>"}],
+            "summary": "<中文结论>",
+        }
+        if context.criteria:
+            shape["assessments"] = [
+                {"case_id": case.case_id, "status": "<met or missed>", "line": "<integer>",
+                 "reason": "<中文依据>"} for case in context.criteria.cases
+            ]
+            text += " Add issue_id only to missed entries, linking to an actual issue. Keep all case IDs exactly."
+        return (text + " Return exactly the top-level keys below. Never echo input metadata or add fields. "
+                "Replace placeholders. Copy the integer code.version and use integer line numbers. "
+                "Use [] for issues if none exist. "
+                "Otherwise include one object per actual issue.\\nOUTPUT SHAPE\\n"
+                + json.dumps(shape, ensure_ascii=False))
 
 
 class RepairAgent(_RoleAgent):

@@ -7,6 +7,7 @@ import tempfile
 from uuid import uuid4
 
 from se02.acceptance.evidence import Evidence, Suite
+from se02.domain.parallel import ReviewPanel
 from se02.domain import (
     AcceptancePlan, CodeArtifact, ExecutionEvent, FixResult, Message, ReviewReport, RunState,
     StorageError, Task, ValidationError,
@@ -117,6 +118,10 @@ class ArtifactStore:
 
     def save_suite(self, suite: Suite) -> str:
         return self._atomic_write("acceptance.json", _json(suite.to_dict()))
+
+    def save_panel(self, panel: ReviewPanel) -> str:
+        version = panel.reviewer.artifact_version
+        return self._atomic_write(f"parallel/v{version}.json", _json(panel.to_dict()))
 
     def save_evidence(self, evidence: Evidence) -> str:
         version = evidence.reviewer.artifact_version

@@ -8,6 +8,7 @@ from se02.application import check_input, parse_acceptance
 from se02.domain import Task, ValidationError
 from se02.domain.graph import FlowGraph, template
 from se02.domain.plan import RunPlan
+from se02.domain.parallel import AgentSpec
 
 
 def parse_graph(data):
@@ -17,21 +18,22 @@ def parse_graph(data):
     return FlowGraph.from_dict(data)
 
 
-def compile_preview(payload):
+def compile_preview(payload, registry):
     if not isinstance(payload, dict):
         raise ValidationError("需要流程图或模板。")
     if set(payload) == {"graph"}:
         graph = parse_graph(payload["graph"])
     elif (set(payload) == {"template"} and isinstance(payload["template"], dict)
-          and not set(payload["template"]) - {"entry", "analyst", "limit", "rule"}):
+          and not set(payload["template"]) - {"entry", "analyst", "limit", "rule", "parallel_agents"}):
         graph = template(**payload["template"])
     else:
         raise ValidationError("未知的流程设置。")
+    registry.select(graph.parallel_agents)
     return {"graph": graph.to_dict(), "intro": list(graph.intro), "can_amend": graph.can_amend,
             "max_calls": graph.max_calls, "entry": graph.entry}
 
 
-def normalize_graph(body):
+def normalize_graph(body, registry):
     """Project only validated, portable graph fields. Never take model settings from a drawing."""
     graph = parse_graph(body["graph"])
     uploaded = "source" in body or "filename" in body
@@ -41,6 +43,9 @@ def normalize_graph(body):
     if any(key in body and (type(body[key]) is not type(value) or body[key] != value)
            for key, value in settings.items()):
         raise ValidationError("流程图与修复上限或角色设置不符。")
+    specs = registry.select(graph.parallel_agents)
+    if specs:
+        settings["review_specs"] = [s.to_dict() for s in specs]
     return dict(body, graph=graph.to_dict(), **settings)
 
 
@@ -48,10 +53,15 @@ def job_plan(job, credential=None):
     """Rebuild the execution contract for submission, restart and history inspection."""
     graph = parse_graph(job["graph"]) if "graph" in job else None
     suite = parse_acceptance(job["acceptance"], credential) if "acceptance" in job else None
+    specs = job.get("review_specs", [])
+    if not isinstance(specs, list) or (specs and graph is None) or len(specs) > 4:
+        raise ValidationError("Unexpected review extension metadata")
     plan = RunPlan(entry="upload" if "uploaded_source" in job else "task",
                    max_repairs=job["max_repairs"], with_analyst=job.get("with_analyst", False),
                    graph=graph, amended="change_request" in job,
-                   suite_sha256=suite.digest() if suite else None)
+                   parallel_agents=tuple(AgentSpec.from_dict(row) for row in specs),
+                   suite_sha256=suite.digest() if suite else None,
+                   acceptance_engine=job.get("acceptance_engine", "bounded-python-v1"))
     if plan.amended:
         change = job["change_request"]
         if job["mode"] != "http" or not isinstance(change, str) or not change.strip():

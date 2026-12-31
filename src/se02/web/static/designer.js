@@ -13,7 +13,7 @@ function createDesigner({request, apply}) {
     start:"任务从这里进入流程。右侧的输出可连到需求分析或初稿来源。",
     analyst:"只读取需求，给出 2 至 6 个验收用例。放到编码后，可补充新要求再审查。",
     coder:"根据初始需求生成 v1。先做需求分析时，编码也能参考验收用例。",
-    upload:"沿用上传的原始源码，跳过生成步骤。只做静态审查。",
+    upload:"保留上传原稿，跳过初稿生成。可接入独立验收，修复后生成新版本。",
     reviewer:"通过走绿色出口，退回走橙色出口。修复后的代码必须回到这里复审。",
     fixer:"根据审查问题生成下一版源码，再交审查角色复核。",
     router:"退回后读取本轮报告和剩余额度，再选择修复或转人工。修改右侧规则即可改变决策。",
@@ -27,7 +27,7 @@ function createDesigner({request, apply}) {
     major:"出现主要或严重问题时才修复，其余情况转人工。",
     blocker:"只有严重问题触发修复。主要问题和建议转人工。",
     unmet:"至少一条用例未满足或被阻断时才修复，需要需求分析节点。",
-    progress:"相邻两轮的问题编号集合完全相同时提前转人工，避免重复请求。",
+    progress:"优先比较独立验收。失败减少或同等程度的失败发生变化时继续，停滞或退步转人工。没有失败用例时比较问题编号。",
     ask:"每次退回都由你选择下一步。等待 5 分钟没有操作会转人工，不再请求模型。",
   };
   const icons = {
@@ -45,6 +45,8 @@ function createDesigner({request, apply}) {
   const colors = {plain:"#809b9a",success:"#168369",reject:"#bb7026",loop:"#4a67bc",manual:"#818691"};
   let draft, checked, source, previewKey = 0, selected, wire, drag, scale = 1;
   let undo = [], redo = [], readonly = false, historyRun, notice, actionId = 0, restoreFocus;
+  const branches = createReviewBranches({mutate,tell});
+  let catalog = [];
   const copy = obj => structuredClone(obj);
   const byId = id => draft.nodes.find(n => n.id === id);
   const linkId = edge => edge.source + "." + edge.port;
@@ -62,7 +64,8 @@ function createDesigner({request, apply}) {
   function describe(graph) {
     const first = selectedOrder(graph).map(nameOf);
     const rule = graph.max_repairs ? rules[graph.rule] + " · 最多 " + graph.max_repairs + " 次" : "只审查";
-    return first.concat("审查").join(" → ") + "　·　" + rule;
+    const extra = graph.parallel_agents?.length || 0;
+    return first.concat(extra ? "审查 + "+extra+" 路并行核对" : "审查").join(" → ") + "　·　" + rule;
   }
   function svg(tag, attributes = {}, text) {
     const n = document.createElementNS("http://www.w3.org/2000/svg",tag);
@@ -206,7 +209,8 @@ function createDesigner({request, apply}) {
         class:"graph-node "+n.id+(selected?.node===n.id?" picked":"")+(trace.used.has(n.id)?" visited":"")
             +(trace.current===n.id?" active":"")+(trace.failed===n.id?" interrupted":""),
         tabindex:readonly?-1:0,role:"button","aria-label":names[n.id]});
-      const detail = n.id==="router" ? rules[draft.rule] : hints[n.id];
+      const detail = n.id==="router" ? rules[draft.rule] :
+        n.id==="reviewer" && draft.parallel_agents?.length ? "并行 +"+draft.parallel_agents.length+" 路" : hints[n.id];
       const icon = svg("g",{transform:"translate(21 31)"});
       icon.append(svg("rect",{class:"icon-pad",x:-7,y:-7,width:38,height:38,rx:11}),
                   svg("path",{d:icons[n.id],class:"role-icon"}));
@@ -291,7 +295,12 @@ function createDesigner({request, apply}) {
   }
   function fit() {
     const frame = get("viewport");
-    setZoom(Math.max(.62, Math.min(frame.clientWidth/1220,window.innerHeight*.58/610)));
+    const fixed = [".designer-top", ".studio-toolbar", ".studio-palette", ".canvas-key",
+                   "#designer-foot", "#review-branches"]
+      .reduce((height, selector) => height + dialog.querySelector(selector).offsetHeight, 0);
+    const available = window.innerHeight * .94 - fixed - 8;
+    const space = window.innerWidth > 970 ? available : window.innerHeight * .48;
+    setZoom(Math.max(.60, Math.min(frame.clientWidth/1220,space/610)));
     frame.scrollTo(0,0);
   }
   function sync() {
@@ -306,6 +315,7 @@ function createDesigner({request, apply}) {
       ? ruleText[draft.rule]+" 额度用完后转人工。" : "第一次退回就转人工处理，不能下载未通过的终稿。";
     get("apply-flow").disabled = get("store-flow").disabled = get("export-flow").disabled = !checked;
     if (!readonly) library();
+    branches.sync(draft,catalog,readonly);
     select(selected);
     paint();
   }
@@ -747,10 +757,15 @@ function createDesigner({request, apply}) {
     const id=++actionId;
     source=mode==="file"?"upload":"coder";
     restoreFocus=document.activeElement;
-    const plan=graph ? await request("/api/plan",{graph}) : await newTemplate(analyst?"before":"off",limit);
+    // Historical graphs retain their frozen labels even after a local extension is uninstalled.
+    const [plan, registered] = await Promise.all([
+      run && graph ? {graph} : graph ? request("/api/plan",{graph}) : newTemplate(analyst?"before":"off",limit),
+      run?.plan ? {agents: run.plan.parallel_agents || []} : request("/api/agents"),
+    ]);
     if (id!==actionId || dialog.open) return;
     readonly=Boolean(run);
     historyRun=run;
+    catalog=registered.agents;
     draft=copy(plan.graph);
     checked=plan;
     undo=[];redo=[];

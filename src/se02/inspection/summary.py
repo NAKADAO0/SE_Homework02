@@ -17,6 +17,38 @@ def behavior(archive: RunArchive, index: int, *, show_cases=False) -> dict:
     return result
 
 
+def parallel(archive: RunArchive, index: int, *, details=False) -> dict:
+    panel = archive.panels[index]
+    labels = {"reviewer": "代码审查", "acceptance": "独立功能验收"}
+    labels.update({s.role: s.label for s in archive.metadata.plan.parallel_agents})
+    findings = {item.role: item for item in panel.findings}
+    result = []
+    for span in panel.spans:
+        role = span.role
+        if role == "reviewer":
+            state, message = panel.reviewer.verdict, panel.reviewer.summary
+            issues, lines = panel.reviewer.issues, ()
+        elif role == "acceptance":
+            evidence = archive.evidence[index]
+            state = evidence.status
+            message = f"通过 {evidence.passed}/{len(evidence.results)} 条本机用例。"
+            issues, lines = (), ()
+        else:
+            item = findings[role]
+            issues, lines = item.issues, item.lines
+            state = "fail" if any(i.severity != "minor" for i in issues) else "observed"
+            message = item.summary
+        branch = dict(role=role, label=labels[role], status=state, lines=list(lines), issue_count=len(issues),
+                      start_ms=round(span.start_ns / 1e6, 4), elapsed_ms=round((span.end_ns - span.start_ns) / 1e6, 4))
+        if details:
+            branch["summary"] = message
+        result.append(branch)
+    version = panel.reviewer.artifact_version
+    return dict(version=version, branches=result, verdict=archive.reviews[index].verdict,
+                reused=f"review_{version - 1}" in archive.metadata.reused_nodes,
+                elapsed_ms=round(max(span.end_ns for span in panel.spans) / 1e6, 4))
+
+
 def summarize(archive: RunArchive, *, show_cases=False) -> dict:
     versions = []
     for index, code in enumerate(archive.versions):
@@ -31,6 +63,8 @@ def summarize(archive: RunArchive, *, show_cases=False) -> dict:
             # The fixer addresses a previous issue. Only the next review can accept the change.
             "addressed_ids": sorted(archive.fixes[index - 1].changes) if index else [],
         })
+        if index < len(archive.panels):
+            versions[-1]["parallel"] = parallel(archive, index)
         if index < len(archive.evidence):
             versions[-1]["behavior"] = behavior(archive, index, show_cases=show_cases)
         if archive.criteria is not None and report:
@@ -100,6 +134,14 @@ def render_text(data: dict) -> str:
         else:
             labels.append("功能未验证")
         lines.append("  ".join(labels))
+        if "parallel" in item:
+            panel = item["parallel"]
+            source = "复用并行核对" if panel["reused"] else "并行核对"
+            lines.append(f'  {source} {panel["elapsed_ms"]} ms')
+            for branch in panel["branches"]:
+                refs = ", ".join(str(n) for n in branch["lines"])
+                lines.append(f'    {branch["label"]}  {branch["status"]}  {branch["elapsed_ms"]} ms'
+                             + (f"  行 {refs}" if refs else ""))
         for case in (check or {}).get("cases", []):
             details = json.dumps([case["args"], case["expected"]], ensure_ascii=False)
             lines.append(f'  {case["id"]}  {case["status"]}  [输入参数, 期望] {details}  '

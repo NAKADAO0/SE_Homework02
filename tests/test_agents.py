@@ -87,6 +87,28 @@ class AgentTests(unittest.TestCase):
         valid = ReviewAgent(ResponseProvider(json.dumps(good))).run(context)
         self.assertEqual(valid.verdict, "fail")
 
+    def test_reviewer_shape_limits_fields_and_does_not_promote_task_text(self):
+        from se02.agents import RequirementsAgent
+
+        mock = MockProvider("repair_pass")
+        code = CodingAgent(mock).run(AgentInput(task=TASK))
+        plan = RequirementsAgent(mock).run(AgentInput(task=TASK))
+        for criteria in (None, plan):
+            context = AgentInput(task=TASK, code=code, criteria=criteria)
+            report = ReviewAgent(mock).run(context).to_dict()
+            provider = ResponseProvider(json.dumps(report | {"task_id": TASK.task_id}))
+            with self.assertRaisesRegex(ValidationError, "unknown fields"):
+                ReviewAgent(provider).run(context)
+            prompt = provider.requests[0].system_prompt
+            shape = json.loads(prompt.split("OUTPUT SHAPE\\n")[-1])
+            self.assertEqual(set(shape), set(report))
+            self.assertEqual(shape["artifact_version"], "<integer from code.version>")
+            self.assertNotIn(TASK.description, prompt)
+            self.assertNotIn(code.source, prompt)
+            if criteria:
+                self.assertEqual([x["case_id"] for x in shape["assessments"]],
+                                 [x.case_id for x in criteria.cases])
+
     def test_repair_rejects_incomplete_issue_mapping(self):
         p = MockProvider("repair_pass")
         artifact = CodingAgent(p).run(AgentInput(task=TASK))

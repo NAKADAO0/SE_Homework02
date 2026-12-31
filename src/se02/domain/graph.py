@@ -1,6 +1,7 @@
 """A small typed graph for review. Positions are presentation only, edges drive execution."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import re
 from typing import TYPE_CHECKING, Literal
 
 from .base import Contract
@@ -13,8 +14,9 @@ Node = Literal["start", "analyst", "coder", "upload", "reviewer", "router", "fix
 Port = Literal["next", "pass", "fail", "repair", "manual"]
 Rule = Literal["always", "major", "blocker", "unmet", "progress", "ask"]
 Choice = Literal["repair", "manual", "timeout"]
+BehaviorChange = Literal["improved", "changed", "regressed", "stalled"]
 Reason = Literal["passed", "budget", "automatic", "matched", "unmatched", "repeated",
-                 "approved", "declined", "timeout"]
+                 "approved", "declined", "timeout", "improved", "changed", "regressed", "stalled"]
 MESSAGES = {
     "passed": "审查通过，交付已核验的终稿。",
     "budget": "没有剩余修复次数，转人工处理。",
@@ -22,6 +24,10 @@ MESSAGES = {
     "matched": "符合自动修复条件，交给修复角色。",
     "unmatched": "未达到自动修复条件，转人工处理。",
     "repeated": "相同问题编号再次出现，停止重复修复。",
+    "improved": "失败用例减少或求值障碍减轻，继续修复剩余问题。",
+    "changed": "失败数量相同，但涉及的用例或失败类别已改变，继续修复。",
+    "regressed": "失败用例增多或求值障碍加重，转人工处理。",
+    "stalled": "失败用例及其类别均未变化，停止重复修复。",
     "approved": "已确认继续修复，修复后必须复审。",
     "declined": "已选择转人工处理，不再请求模型。",
     "timeout": "等待确认超时，转人工处理。",
@@ -60,6 +66,17 @@ class Edge(Contract):
     target: Node
 
 
+_RESERVED = {"user", "workflow", "start", "analyst", "coder", "upload", "reviewer", "router",
+             "fixer", "done", "manual", "code", "findings", "acceptance", "criteria", "task"}
+
+
+def validate_parallel(roles: tuple[str, ...]) -> None:
+    if len(roles) > 4 or len(set(roles)) != len(roles):
+        raise ValidationError("最多可并行接入四个不同的核对角色。")
+    if any(not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", role) or role in _RESERVED for role in roles):
+        raise ValidationError("核对角色标识无效或已占用。")
+
+
 @dataclass(frozen=True, kw_only=True)
 class FlowGraph(Contract):
     version: Literal[1]
@@ -67,6 +84,7 @@ class FlowGraph(Contract):
     edges: tuple[Edge, ...]
     max_repairs: Literal[0, 1, 2]
     rule: Rule
+    parallel_agents: tuple[str, ...] = field(default=(), metadata={"omit_default": True})
 
     def target(self, source, port="next"):
         for edge in self.edges:
@@ -103,6 +121,7 @@ class FlowGraph(Contract):
         return len(self.intro) - int(self.entry == "upload") + 1 + self.max_repairs * 2
 
     def validate(self):
+        validate_parallel(self.parallel_agents)
         names = {node.id for node in self.nodes}
         if len(names) != len(self.nodes):
             raise ValidationError("每种节点只能放置一个。")
@@ -133,7 +152,8 @@ class FlowGraph(Contract):
             raise ValidationError("检查审查和分流出口。通过才能交付，退回后转人工或修复，修复后必须复审。")
 
     def route(self, report: "ReviewReport", previous: "ReviewReport | None" = None, *,
-              choice: Choice | None = None, behavior_failed: bool = False) -> Route | None:
+              choice: Choice | None = None, behavior_failed: bool = False,
+              behavior_change: BehaviorChange | None = None) -> Route | None:
         """Resolve a real verdict. Only an eligible human gate may consume a new choice."""
         passed = report.verdict == "pass"
         exhausted = report.artifact_version > self.max_repairs
@@ -151,6 +171,9 @@ class FlowGraph(Contract):
                 return None
             reason = {"repair": "approved", "manual": "declined", "timeout": "timeout"}[choice]
             repair = choice == "repair"
+        elif self.rule == "progress" and previous is not None and behavior_change is not None:
+            reason = behavior_change
+            repair = reason in ("improved", "changed")
         elif self.rule == "progress":
             before = {item.issue_id for item in previous.issues} if previous else set()
             repair = before != {item.issue_id for item in report.issues}
@@ -168,7 +191,7 @@ class FlowGraph(Contract):
         return Route(target=self.target(exit_node, "repair" if repair else "manual"), reason=reason)
 
 
-def template(*, entry="task", analyst="before", limit=1, rule="always") -> FlowGraph:
+def template(*, entry="task", analyst="before", limit=1, rule="always", parallel_agents=()) -> FlowGraph:
     """Canonical positions for a new canvas. User coordinates survive round trips unchanged."""
     if entry not in ("task", "upload") or analyst not in ("before", "after", "off"):
         raise ValidationError("未知的初稿来源或分析顺序。")
@@ -189,4 +212,5 @@ def template(*, entry="task", analyst="before", limit=1, rule="always") -> FlowG
                   Edge(source="router", port="manual", target="manual"),
                   Edge(source="fixer", port="next", target="reviewer")]
     nodes = tuple(GraphNode(id=name, x=x, y=y) for name, (x, y) in positions.items())
-    return FlowGraph(version=1, nodes=nodes, edges=tuple(edges), max_repairs=limit, rule=rule)
+    return FlowGraph(version=1, nodes=nodes, edges=tuple(edges), max_repairs=limit, rule=rule,
+                     parallel_agents=parallel_agents)

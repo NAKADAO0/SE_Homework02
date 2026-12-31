@@ -70,6 +70,17 @@ class AcceptanceWorkflowTests(unittest.TestCase):
                 self.assertNotIn("private_zero", repr(self.model.calls))
                 self.assertNotIn("93071", (self.path/"run.json").read_text("utf-8"))
 
+    def test_coder_and_fixer_get_syntax_limits_but_no_case_data(self):
+        self.run_graph()
+        for request in self.model.calls:
+            with self.subTest(role=request.role):
+                self.assertEqual("Bounded Python" in request.system_prompt, request.role in ("coder", "fixer"))
+                self.assertNotIn("93071", repr(request))
+                self.assertNotIn("private_negative", repr(request))
+        plain = MistakenReviewer()
+        Workflow(plain, root=self.root).run(TASK)
+        self.assertNotIn("Bounded Python", repr(plain.calls))
+
     def test_no_budget_means_attention_even_when_all_model_cases_are_met(self):
         record = self.run_graph(limit=0)
         self.assertEqual(record.state.status, "needs_attention")

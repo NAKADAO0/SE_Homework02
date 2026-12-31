@@ -15,6 +15,9 @@ class Limit(Unsupported):
 
 FUNCTIONS = frozenset({"len", "sum", "min", "max", "list", "set", "sorted", "range",
                        "enumerate", "reversed", "abs", "bool", "all", "any"})
+CONSUMERS = {"list": list, "set": set, "sum": sum, "min": min, "max": max,
+             "sorted": sorted, "any": any, "all": all}
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.comprehension)
 METHODS = frozenset({"add", "append", "index", "count", "pop", "reverse", "sort", "copy", "fromkeys"})
 _TYPES = {"list", "int", "str", "bool", "set", "dict", "tuple", "float"}
 _NODES = (
@@ -40,11 +43,20 @@ def _annotation(node):
     raise Unsupported
 
 
-def _check(node, depth, loops):
+def _check(node, depth, loops, comprehensions, parent=None):
     if depth > 40:
         raise Limit
-    if not isinstance(node, _NODES):
+    if not isinstance(node, _NODES) and not (comprehensions and isinstance(node, _COMPREHENSIONS)):
         raise Unsupported
+    if isinstance(node, ast.GeneratorExp):
+        # A generator can only be consumed immediately. It never becomes a frame value.
+        if not (isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name)
+                and parent.func.id in CONSUMERS and parent.args == [node]):
+            raise Unsupported
+    if isinstance(node, ast.comprehension):
+        if node.is_async or any(not isinstance(part, (ast.Name, ast.Store, ast.Tuple, ast.List))
+                                for part in ast.walk(node.target)):
+            raise Unsupported
     if isinstance(node, ast.Constant) and not scalar(node.value):
         raise Limit
     if isinstance(node, ast.Name) and (node.id.startswith("__") or
@@ -65,10 +77,10 @@ def _check(node, depth, loops):
             raise Unsupported
         loops += 1
     for child in ast.iter_child_nodes(node):
-        _check(child, depth + 1, loops)
+        _check(child, depth + 1, loops, comprehensions, node)
 
 
-def parse(source: str, target: str) -> ast.FunctionDef:
+def parse(source: str, target: str, *, comprehensions: bool = True) -> ast.FunctionDef:
     if len(source.encode("utf-8")) > MAX_BYTES:
         raise Limit
     module = ast.parse(source.removeprefix("\ufeff"))
@@ -89,5 +101,5 @@ def parse(source: str, target: str) -> ast.FunctionDef:
         _annotation(arg.annotation)
     _annotation(fn.returns)
     for statement in fn.body:
-        _check(statement, 1, 0)
+        _check(statement, 1, 0, comprehensions)
     return fn

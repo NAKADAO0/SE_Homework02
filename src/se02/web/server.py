@@ -118,6 +118,8 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
                     return
                 if path == '/api/config':
                     self._json(200,manager.config())
+                elif path == '/api/agents':
+                    self._json(200, manager.catalog())
                 elif path == '/api/runs':
                     self._json(200,manager.runs())
                 elif path.startswith('/api/comparisons/'):
@@ -137,6 +139,7 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
                         "/index.html": ("index.html", "text/html; charset=utf-8"),
                         "/styles.css": ("styles.css", "text/css; charset=utf-8"),
                         "/designer.css": ("designer.css", "text/css; charset=utf-8"),
+                        "/parallel.js": ("parallel.js", "text/javascript; charset=utf-8"),
                         "/acceptance.js": ("acceptance.js", "text/javascript; charset=utf-8"),
                         "/app.js": ("app.js", "text/javascript; charset=utf-8"),
                         "/designer.js": ("designer.js", "text/javascript; charset=utf-8"),

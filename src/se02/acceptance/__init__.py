@@ -47,10 +47,12 @@ def _case(fn, data, item):
     return result("passed", "matched", actual)
 
 
-def evaluate(source: str, suite: Suite) -> tuple[CaseResult, ...]:
+def evaluate(source: str, suite: Suite, *, engine="bounded-python-v2") -> tuple[CaseResult, ...]:
+    if engine not in ("bounded-python-v1", "bounded-python-v2"):
+        raise ValueError("Unknown acceptance engine")
     data = suite.to_dict()
     try:
-        fn = parse(source, data["function"])
+        fn = parse(source, data["function"], comprehensions=engine == "bounded-python-v2")
     except (RecursionError, Limit, OverflowError):
         reason = "limit"
     except Unsupported:

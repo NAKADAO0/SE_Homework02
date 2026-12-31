@@ -3,8 +3,8 @@
 import ast
 
 from . import values
-from .suite import scalar
-from .syntax import Limit, Unsupported
+from .suite import MAX_ITEMS, scalar
+from .syntax import CONSUMERS, Limit, Unsupported
 
 
 class _Return(Exception):
@@ -72,6 +72,51 @@ class Frame:
                 return reversed(values.sequence(self._expr(node.args[0])))
         return values.sequence(self._expr(node))
 
+    def _comprehension(self, node):
+        """Share budgets and list identities while isolating comprehension variables."""
+        clauses = node.generators
+        first = self._iterate(clauses[0].iter)
+        outer = self.names
+        self.names = outer.copy()
+        for clause in clauses:
+            for name in ast.walk(clause.target):
+                if isinstance(name, ast.Name):
+                    self.names.pop(name.id, None)
+
+        def items(index, iterable):
+            clause = clauses[index]
+            for item in iterable:
+                self._step()
+                self._assign(clause.target, item)
+                if not all(self._expr(test) for test in clause.ifs):
+                    continue
+                if index + 1 < len(clauses):
+                    yield from items(index + 1, self._iterate(clauses[index + 1].iter))
+                elif isinstance(node, ast.DictComp):
+                    yield self._expr(node.key), self._expr(node.value)
+                else:
+                    yield self._expr(node.elt)
+
+        try:
+            for count, item in enumerate(items(0, first), 1):
+                if count > MAX_ITEMS:
+                    raise Limit
+                if isinstance(node, ast.DictComp):
+                    if not all(map(scalar, item)):
+                        raise Unsupported
+                elif not scalar(item):
+                    raise Unsupported
+                yield item
+        finally:
+            self.names = outer
+
+    def _collect(self, node, consumer):
+        stream = self._comprehension(node)
+        try:
+            return values.bounded(consumer(stream))
+        finally:
+            stream.close()  # any/all can stop before the last item.
+
     def _loop_body(self, body):
         self._step()
         try:
@@ -125,6 +170,8 @@ class Frame:
             return node.value
         if isinstance(node, ast.Name):
             return self.names[node.id]
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp)):
+            return self._collect(node, {ast.ListComp: list, ast.SetComp: set, ast.DictComp: dict}[type(node)])
         if isinstance(node, (ast.List, ast.Set, ast.Tuple)):
             make = {ast.List: list, ast.Set: set, ast.Tuple: tuple}[type(node)]
             return values.bounded(make(self._expr(item) for item in node.elts))
@@ -169,6 +216,8 @@ class Frame:
     def _call(self, node):
         fn = node.func
         if isinstance(fn, ast.Name):
+            if len(node.args) == 1 and isinstance(node.args[0], ast.GeneratorExp):
+                return self._collect(node.args[0], CONSUMERS[fn.id])
             return values.function(fn.id, [self._expr(arg) for arg in node.args])
         if (fn.attr == "fromkeys" and isinstance(fn.value, ast.Name)
                 and fn.value.id == "dict" and len(node.args) == 1):

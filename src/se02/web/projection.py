@@ -4,7 +4,7 @@ from difflib import unified_diff
 
 from se02.domain import ValidationError
 from se02.inspection import inspect_run
-from se02.inspection.summary import behavior, summarize
+from se02.inspection.summary import behavior, parallel, summarize
 from .designer import job_plan
 
 
@@ -57,6 +57,7 @@ def completed_view(folder, job):
     current = reviews[-1] if reviews and len(reviews) == len(record.versions) else None
     return {
         "inspection": summary,
+        "panels": [parallel(record, i, details=True) for i in range(len(record.panels))],
         "behavior": [{**behavior(record, i, show_cases=True), "reviewer_summary": check.reviewer.summary}
                      for i, check in enumerate(record.evidence)],
         "criteria": record.criteria.to_dict() if record.criteria else None,

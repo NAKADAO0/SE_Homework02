@@ -1,16 +1,18 @@
-"""One node at a time: construct inputs, invoke the role and save validated output."""
+"""Construct immutable inputs and publish validated outputs at stage boundaries."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Literal, overload
 
 from se02.acceptance.evidence import Evidence, Suite
-from se02.agents import Agent, AgentInput, AgentOutput
+from se02.agents import Agent, AgentInput, AgentOutput, ReviewRegistry
 from se02.agents.base import validate_output
 from se02.domain import AcceptancePlan, CodeArtifact, FixResult, ReviewReport, Role, Task, ValidationError
+from se02.domain.parallel import AgentSpec, ReviewInput, ReviewPanel
 from se02.domain.plan import ReviewRound
 from se02.providers.telemetry import attempt_scope
 from .journal import RunJournal
+from .parallel import review_together
 
 
 @dataclass(frozen=True)
@@ -18,8 +20,12 @@ class NodeRunner:
     task: Task
     agents: Mapping[Role, Agent]
     journal: RunJournal
+    registry: ReviewRegistry = field(default_factory=ReviewRegistry)
+    specs: tuple[AgentSpec, ...] = ()
+    prior_panels: tuple[ReviewPanel, ...] = ()
     criteria: AcceptancePlan | None = None
     suite: Suite | None = None
+    acceptance_engine: str = "bounded-python-v2"
     reused: Mapping[str, AgentOutput] = field(default_factory=dict)
 
     @overload
@@ -35,11 +41,20 @@ class NodeRunner:
     def _invoke(self, role: Literal["fixer"], context: AgentInput, *, repair_count: int) -> FixResult: ...
 
     def _invoke(self, role: Role, context: AgentInput, *, repair_count: int | None = None) -> AgentOutput:
+        prepared = self._begin(role, context, repair_count)
+        return self._call(role, prepared)
+
+    def _begin(self, role, context, repair_count=None):
         version = context.code.version if context.code else None
         if self.criteria is not None:
             self.journal.send("analyst", role, "criteria", self.journal.criteria_ref)
             context = replace(context, criteria=self.criteria)
+        if self.suite is not None and role in ("coder", "fixer"):
+            context = replace(context, bounded_python=True)
         self.journal.start(version, repair_count=repair_count)
+        return context
+
+    def _call(self, role, context):
         if self.journal.node in self.reused:
             output = self.reused[self.journal.node]
         else:
@@ -78,20 +93,33 @@ class NodeRunner:
         self.journal.send("workflow", receiver, "task", self.journal.task_ref)
         self.journal.send(step.sender, receiver, "code", self.journal.code_ref)
 
-    def review(self, step: ReviewRound, code: CodeArtifact) -> tuple[ReviewReport, bool]:
+    def review(self, step: ReviewRound, code: CodeArtifact,
+               initial: CodeArtifact) -> tuple[ReviewReport, Evidence | None]:
         self.journal.select(step.review_node)
         self._deliver("reviewer", step, code)
-        report = self._invoke("reviewer", AgentInput(task=self.task, code=code))
-        if self.criteria is not None:
-            # The workflow binds the report to exactly what was sent, independently of model output.
-            report = replace(report, criteria_sha256=self.criteria.digest())
-        evidence = Evidence.collect(code, self.suite, report) if self.suite else None
+        prepared = self._begin("reviewer", AgentInput(task=self.task, code=code))
+        ctx = ReviewInput(task=self.task, code=code, initial=initial, criteria=self.criteria)
+
+        def primary():
+            raw = self._call("reviewer", prepared)
+            return replace(raw, criteria_sha256=self.criteria.digest()) if self.criteria else raw
+
+        if step.review_node in self.reused:
+            report = primary()
+            evidence = (Evidence.collect(code, self.suite, report, engine=self.acceptance_engine)
+                        if self.suite else None)
+            panel = self.prior_panels[step.version - 1] if self.prior_panels else None
+        else:
+            report, evidence, panel = review_together(
+                primary, ctx, self.registry, self.specs, self.suite, self.acceptance_engine)
         if evidence is not None:
             report = evidence.decision()
-        self.journal.save_review(report, code, step.version - 1, evidence=evidence)
+        if panel is not None:
+            report = panel.decision(report)
+        self.journal.save_review(report, code, step.version - 1, evidence=evidence, panel=panel)
         verdict = "审查通过" if report.verdict == "pass" else f"审查未通过（发现 {len(report.issues)} 项问题）"
         self.journal.complete(code.version, f"本次审查结论【{verdict}】：{report.summary}")
-        return report, evidence is not None and evidence.status != "passed"
+        return report, evidence
 
     def repair(self, step: ReviewRound, code: CodeArtifact, report: ReviewReport) -> CodeArtifact:
         if step.repair_node is None or step.decide(report) != "repair":
