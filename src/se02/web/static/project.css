@@ -20,7 +20,7 @@ a:focus-visible,summary:focus-visible { outline:3px solid #369b86; outline-offse
 #upload-note { font-size:13px; color:#516f6a; font-weight:400; }
 #load-example { position:absolute; bottom:10px; align-self:center; font-size:13px; color:var(--accent); }
 .request-area { display:flex; flex-direction:column; min-width:0; }
-.request-area textarea,#file-filter { width:100%; border:1px solid #cbd9d9; padding:10px 12px;
+.request-area textarea,#folder-value,#file-filter { width:100%; border:1px solid #cbd9d9; padding:10px 12px;
   border-radius:9px; resize:vertical; color:var(--body); font-size:14px; display:block; }
 #project-task { flex:auto; }
 #add-files { margin:11px 0 16px; color:var(--deep); font-size:13px; }
@@ -40,7 +40,15 @@ a:focus-visible,summary:focus-visible { outline:3px solid #369b86; outline-offse
 #scope-files { max-height:330px; overflow:auto; border-top:1px solid var(--line); }
 #scope-files label { display:grid; grid-template-columns:20px 1fr auto auto; align-items:center;
   gap:10px; padding:10px 21px; margin:0; cursor:pointer; color:var(--ink); }
-#scope-files label+label { border-top:1px solid #eff3f2; }
+#scope-files .selected-file { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; }
+#scope-files .selected-file:has(input:checked) { background:#f1faf6; }
+.file-actions { display:flex; padding-right:12px; }
+.file-actions .plain { min-height:34px; padding:0 10px; font-size:13px; color:var(--deep); }
+.file-actions .file-remove { color:#a03f26; }
+#folder-file { margin:5px 0 16px; font-family:var(--mono); }
+#folder-error:not(:empty) { color:#a03f26; font-size:13px; margin-top:10px; overflow-wrap:anywhere; }
+#folder-form .buttons { justify-content:flex-end; margin-top:18px; }
+#scope-files label+label,.selected-file+.selected-file { border-top:1px solid #eff3f2; }
 #scope-files label:hover,#scope-files label:has(input:checked) { background:#f1faf6; }
 #scope-files label:has(input:disabled) { color:var(--muted); cursor:default; }
 #scope-files input { width:16px; height:16px; margin:0; accent-color:var(--accent); }
@@ -96,6 +104,7 @@ a:focus-visible,summary:focus-visible { outline:3px solid #369b86; outline-offse
 .del { color:#b24839; margin-left:8px; }
 .diff-panel { overflow:hidden; }
 .diff-head { padding:16px 19px 9px; }
+.diff-head>div:first-child { min-width:0; }
 .diff-head h2 { font:600 15px/1.5 var(--mono); overflow-wrap:anywhere; }
 .diff-head .buttons { flex-wrap:nowrap; gap:8px; }
 .diff-head button { padding:0 10px; min-height:32px; }
@@ -151,6 +160,9 @@ a:focus-visible,summary:focus-visible { outline:3px solid #369b86; outline-offse
   .role-grid b { height:25px; width:30px; border-radius:7px; }
   .role-grid p { font-size:12px; }
   #scope-files label { grid-template-columns:18px 1fr auto; padding:9px 13px; gap:5px 8px; }
+  .file-actions { padding-right:5px; }
+  .file-actions .plain { padding:0 7px; }
+  #scope-files .selected-file label { padding-right:6px; grid-template-columns:18px minmax(0,1fr) auto; }
   #scope-files label small:last-child { grid-column:2/4; }
   #file-filter { width:100%; }
   #project-submit { padding-inline:15px; }

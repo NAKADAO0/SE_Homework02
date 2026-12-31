@@ -2,12 +2,14 @@
 
 from copy import deepcopy
 from hashlib import sha256
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
 import stat
 from threading import RLock
+from zipfile import BadZipFile, ZipFile
 
 from se02.projects.archive import MAX_TOTAL, digest
 from se02.projects.changes import file_delta
@@ -196,6 +198,24 @@ class ProjectStore:
         if row["status"] != "succeeded" or not package:
             raise ApiError(409, "通过复审并完成文件校验后才能下载完整项目。")
         return package
+
+    def download_file(self, ident, index):
+        """Read a changed member of the approved ZIP, never a caller-provided path."""
+        with self.lock:
+            row, details, package = self._verified(ident, with_package=True)
+        if row["status"] != "succeeded" or not package:
+            raise ApiError(409, "通过复审并完成文件校验后才能下载修改稿。")
+        if type(index) is not int or not 0 <= index < len(details):
+            raise ApiError(404, "没有这一项修改。")
+        path = details[index]["path"]
+        try:
+            with ZipFile(BytesIO(package)) as archive:
+                data = archive.read(path)
+            if data.decode("utf-8-sig") != details[index]["after"]:
+                raise ValueError
+        except (BadZipFile, OSError, ValueError, KeyError, RuntimeError):
+            raise ApiError(409, _UNAVAILABLE) from None
+        return path.rsplit("/", 1)[-1], data
 
     def discard(self, ident):
         with self.lock:

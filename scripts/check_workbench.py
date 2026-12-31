@@ -468,6 +468,118 @@ def check_parallel(page, url):
     expect(page.locator("#download")).to_be_enabled()
 
 
+def check_direct_files(browser):
+    import json
+    from zipfile import ZipFile
+
+    class ScriptedEdits:
+        def complete(self, request):
+            files = request.context["files"]
+            if request.role == "analyst":
+                return json.dumps({"summary": "调整数量", "steps": [
+                    {"path": path, "action": "改为 2"} for path in files]})
+            if request.role == "coder":
+                return json.dumps({"summary": "更新数量", "changes": [
+                    {"path": path, "reason": "更新数量", "edits": [{"before": "1", "after": "2"}]}
+                    for path in files]})
+            return json.dumps({"verdict": "pass", "summary": "已核对", "issues": []})
+
+    def file(name, data):
+        return dict(name=name, mimeType="text/plain", buffer=data)
+
+    first = file("计数.py", b"\xef\xbb\xbfCOUNT = 1\r\n")
+    second = file("other.js", b"export const count = 1;\n")
+    errors = []
+    with tempfile.TemporaryDirectory() as work, local_server(work, upload=False, factory=ScriptedEdits) as url:
+        page = browser.new_page(viewport={"width": 1360, "height": 900}, locale="zh-CN")
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(url + "/")
+                   else route.abort())
+        q = page.locator
+        try:
+            page.goto(url + "/project")
+            expect(q("#choose-project")).to_be_enabled()
+            assert q("#project-file").get_attribute("multiple") is not None
+            q("#project-file").set_input_files(first)
+            expect(q("#scope-files input:checked")).to_have_count(1)
+            q("#project-task").fill("将数量改为 2")
+            q("#project-submit").click()
+            expect(q("#project-status")).to_have_text("复审通过")
+            expect(q("#project-download")).to_have_text("下载修改稿")
+            expect(q("#download-file")).to_be_hidden()
+            page.reload()
+            expect(q("#project-download")).to_be_enabled()
+            with page.expect_download() as downloaded:
+                q("#project-download").click()
+            assert downloaded.value.suggested_filename == "计数.py"
+            assert downloaded.value.path().read_bytes() == b"\xef\xbb\xbfCOUNT = 2\r\n"
+            q("#project-new").click()
+
+            q("#project-file").set_input_files([first, second])
+            expect(q("#scope-files input:checked")).to_have_count(2)
+            q("#scope-files .file-folder").first.click()
+            q("#folder-value").fill("src")
+            q("#folder-save").click()
+            expect(q("#scope-files code").first).to_have_text("src/计数.py")
+            q("#scope-files input").last.uncheck()
+            q("#extra-files").set_input_files([first, file("logo.bin", b"\x00\x01")])
+            expect(q("#scope-files input")).to_have_count(4)
+            expect(q("#scope-files input:checked")).to_have_count(2)
+            expect(q("#scope-files input").last).to_be_disabled()
+            q("#extra-files").set_input_files(second)
+            expect(q("#project-error")).to_be_visible()
+            expect(q("#scope-files input")).to_have_count(4)
+            q("#scope-files .file-remove").nth(2).click()
+            expect(q("#scope-files input")).to_have_count(3)
+            q("#scope-files input").nth(1).check()
+            q("#project-task").fill("把两个文件里的值同时改为 2")
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            q("#project-submit").click()
+            expect(q("#project-status")).to_have_text("复审通过")
+            expect(q("#changes-list button")).to_have_count(2)
+            q("#next-change").click()
+            expect(q("#diff-path")).to_have_text("other.js")
+            expect(q("#diff-code")).to_contain_text("count = 2")
+            with page.expect_download() as individual:
+                q("#download-file").click()
+            assert individual.value.suggested_filename == "other.js"
+            assert individual.value.path().read_bytes() == b"export const count = 2;\n"
+            with page.expect_download() as bundle:
+                q("#project-download").click()
+            with ZipFile(bundle.value.path()) as archive:
+                assert archive.namelist() == ["src/计数.py", "other.js", "logo.bin"]
+                assert archive.read("src/计数.py") == b"\xef\xbb\xbfCOUNT = 2\r\n"
+                assert archive.read("other.js") == individual.value.path().read_bytes()
+                assert archive.read("logo.bin") == b"\x00\x01"
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            q("#project-new").click()
+            q("#project-file").set_input_files(first)
+            expect(q("#scope-files input:checked")).to_have_count(1)
+            q("#scope-files .file-remove").click()
+            expect(q("#scope")).to_be_hidden()
+            q("#choose-project").evaluate("""button => {
+                const transfer = new DataTransfer();
+                transfer.items.add(new File(['x = 1'], 'source.py'));
+                transfer.items.add(new File(['# notes'], 'guide.md'));
+                button.dispatchEvent(new DragEvent('drop', {dataTransfer: transfer, cancelable: true}));
+            }""")
+            expect(q("#scope-files input:checked")).to_have_count(2)
+            q("#scope-files .file-folder").last.click()
+            q("#folder-value").fill("../invalid")
+            q("#folder-save").click()
+            expect(q("#folder-error")).to_contain_text("相对路径")
+            q("#folder-cancel").click()
+            expect(q("#scope-files code").last).to_have_text("guide.md")
+            expect(q("#scope-files input:checked")).to_have_count(2)
+            q("#project-file").set_input_files([first, file("extra.zip", b"placeholder")])
+            expect(q("#project-error")).to_contain_text("单独")
+            expect(q("#project-submit")).to_be_disabled()
+            assert not errors, errors
+        finally:
+            page.close()
+
+
 def check_project(browser):
     from se02.projects.example import DEMO_TASK, ExampleProvider, sample
 
@@ -479,6 +591,12 @@ def check_project(browser):
                    else route.abort())
         try:
             page.goto(url)
+            expect(page.locator("#use-project")).to_contain_text("多文件")
+            page.set_viewport_size({"width": 375, "height": 812})
+            page.locator("#use-file").click()
+            expect(page.locator("#mode-note")).not_to_contain_text("null")
+            assert page.locator(".setup .switch").evaluate("el => el.scrollWidth <= el.clientWidth")
+            page.set_viewport_size({"width": 1360, "height": 920})
             page.locator("#use-project").click()
             expect(page.locator("#project-submit")).to_be_disabled()
             page.locator("#load-example").click()
@@ -528,6 +646,7 @@ def check_project(browser):
             page.locator("#project-submit").click()
             expect(page.locator("#project-status")).to_have_text("待人工处理")
             expect(page.locator("#project-download")).to_be_disabled()
+            expect(page.locator("#download-file")).to_be_disabled()
             page.locator("#open-projects").click()
             expect(page.locator("#project-history .open-record")).to_have_count(2)
             page.locator("#project-history .open-record").last.click()
@@ -581,6 +700,7 @@ if __name__ == "__main__":
             run(browser, upload=False)
             run(browser, upload=True)
             check_project(browser)
+            check_direct_files(browser)
             print("Offline scenarios, versioned downloads, history and upload checks passed.")
         finally:
             browser.close()

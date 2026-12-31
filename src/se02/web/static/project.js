@@ -11,6 +11,9 @@ const chosen = new Set();
 const drop = byId("choose-project");
 const dialog = byId("project-history");
 const downloadButton = byId("project-download");
+const fileButton = byId("download-file");
+const singleResult = row => row.source_kind === "single" && !row.additions.length && row.files.length === 1;
+const ready = row => row.status === "succeeded" && row.download_sha256 && row.files.length;
 const submit = byId("project-submit");
 let config = {}, upload = null, busy = false, sampleTask = "";
 let session = 0, current = null, localJob = null, timer;
@@ -45,10 +48,11 @@ async function request(path, body, binary = false) {
     throw new Error(error.error || "请求失败，请检查本机服务。");
   }
   if (!binary) return response.json();
-  if (!response.headers.get("Content-Type")?.startsWith("application/zip")) {
-    throw new Error("没有收到有效的项目压缩包。");
+  const type = binary === "file" ? "application/octet-stream" : "application/zip";
+  if (!response.headers.get("Content-Type")?.startsWith(type)) {
+    throw new Error("下载类型不符，请重新打开记录。");
   }
-  return response.blob();
+  return response;
 }
 
 function additional() {
@@ -79,7 +83,7 @@ function syncForm() {
   info.textContent = warning || (config.live_available
     ? "预览仅在本机进行。开始后将向 " + displayModel(config) + " 发送需求、所选文件及指定的新增路径，最多 " +
       calls + " 次模型调用（不含网络重试）。"
-    : "当前未配置在线模型，可预览 ZIP 或运行离线样例。");
+    : "当前未配置在线模型，可预览文件或 ZIP 或运行离线样例。");
   submit.disabled = busy || !upload || !!warning || !config.live_available || !byId("project-task").value.trim();
 }
 
@@ -108,7 +112,11 @@ function showFiles() {
     };
     label.append(box, node("code", "", file.path), node("small", "", size(file.size)),
       node("small", "", file.reason || (file.code ? "源代码" : "文本")));
-    list.append(label);
+    if (upload.source.uploads) {
+      const row = node("div", "selected-file");
+      row.append(label, fileActions(file));
+      list.append(row);
+    } else list.append(label);
   }
   if (!list.childElementCount) list.append(node("p", "", "没有匹配的文件"));
   byId("scope-files").replaceChildren(list);
@@ -128,10 +136,10 @@ function selectCode() {
   showFiles();
 }
 
-function encodeZip(file) {
+function encodeFile(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error("无法读取 ZIP，请重新选择。"));
+    reader.onerror = () => reject(new Error("文件读取失败，请重新选择。"));
     reader.onload = () => resolve(reader.result.split(",")[1]);
     reader.readAsDataURL(file);
   });
@@ -143,39 +151,148 @@ function clearUpload() {
   byId("scope").hidden = true;
   byId("scope-files").replaceChildren();
   byId("file-filter").value = "";
-  byId("project-file").value = "";
-  byId("project-name").textContent = "拖入项目 ZIP 或点击选择";
-  byId("upload-note").textContent = "最大 20 MiB · 解压后 64 MiB · 2000 个条目";
+  byId("project-file").value = byId("extra-files").value = "";
+  byId("project-name").textContent = "选择或拖入文件（支持多选）";
+  byId("upload-note").textContent = "可单独上传 ZIP · 合计最多 20 MiB";
 }
 
-async function preview(file, example = false) {
+function showUpload() {
+  const direct = !!upload.source.uploads;
+  const title = direct ? upload.files[0].path : upload.source.filename;
+  byId("project-name").textContent = direct && upload.count > 1 ? title + " 等 " + upload.count + " 个文件" : title;
+  byId("upload-note").textContent = size(upload.bytes) + " · " + upload.count + " 个文件 · 点击更换";
+  byId("scope").hidden = false;
+  byId("direct-note").hidden = byId("append-files").hidden = !direct;
+  byId("file-filter").value = "";
+  byId("scope-files").scrollTop = 0;
+  localJob = null;
+  showFiles();
+}
+
+async function previewDirect(uploads, previous = new Map(), selected = chosen) {
+  const source = {uploads};
+  const manifest = await request(endpoint + "/preview", source);
+  const old = new Set(selected);
+  // Preserve explicit unchecks when adding, moving or removing a file.
+  chosen.clear();
+  let room = manifest.limits.context;
+  const limit = manifest.limits.selection - additional().length;
+  for (const file of manifest.files) {
+    if (file.editable && old.has(previous.get(file.path))) {
+      room -= file.size;
+      chosen.add(file.path);
+    }
+  }
+  for (const file of manifest.files) {
+    if (!previous.has(file.path) && file.editable && file.size <= room && chosen.size < limit) {
+      room -= file.size;
+      chosen.add(file.path);
+    }
+  }
+  upload = {...manifest, bytes: manifest.expanded, source};
+  showUpload();
+}
+
+async function preview(files, {example = false, append = false} = {}) {
   if (busy) return;
   setBusy(true);
   notice();
-  clearUpload();
-  try {
-    byId("project-name").textContent = "正在读取目录…";
-    if (example) file = new File([await request(endpoint + "/sample.zip", undefined, true)], "shop.zip");
-    if (!file || !/\.zip$/i.test(file.name) || !file.size || file.size > 20 * 1048576) {
-      throw new Error("请选择一个不超过 20 MiB 的非空 ZIP 文件。");
-    }
-    const archive = await encodeZip(file);
-    const manifest = await request(endpoint + "/preview", {archive});
-    upload = {...manifest, filename: file.name, archive};
-    byId("project-name").textContent = file.name;
-    byId("upload-note").textContent = size(file.size) + " · " + manifest.count + " 个文件 · 点击更换";
-    if (example) byId("project-task").value = sampleTask;
-    else if (byId("project-task").value === sampleTask) byId("project-task").value = "";
-    byId("new-paths").value = "";
-    byId("scope").hidden = false;
-    selectCode();
-  } catch (error) {
+  const prior = append ? upload : null;
+  if (!append) {
+    if (upload || example) byId("new-paths").value = "";
     clearUpload();
+  }
+  try {
+    byId("project-name").textContent = "正在读取文件…";
+    if (example) {
+      const sample = await request(endpoint + "/sample.zip", undefined, "zip");
+      files = [new File([await sample.blob()], "shop.zip")];
+    }
+    const bytes = files.reduce((total, file) => total + file.size, prior?.bytes || 0);
+    const existing = prior?.source.uploads || [];
+    if (!files.length || bytes > 20 * 1048576 || files.length + existing.length > 2000) {
+      throw new Error("请选择合计不超过 20 MiB 的文件，最多 2,000 个。");
+    }
+    if (files.some(file => /\.zip$/i.test(file.name))) {
+      if (files.length !== 1 || append) throw new Error("请单独上传一个 ZIP，或一次选择多个普通文件。");
+      const source = {archive: await encodeFile(files[0])};
+      const manifest = await request(endpoint + "/preview", source);
+      source.filename = files[0].name;
+      upload = {...manifest, source, bytes};
+      showUpload();
+      selectCode();
+    } else {
+      const entries = [...existing];
+      for (const file of files) entries.push({path: file.name, data: await encodeFile(file)});
+      await previewDirect(entries, new Map(existing.map(item => [item.path, item.path])));
+    }
+    if (example) byId("project-task").value = sampleTask;
+    else if (!append && byId("project-task").value === sampleTask) byId("project-task").value = "";
+  } catch (error) {
+    if (prior) showUpload();
+    else clearUpload();
     notice(error.message);
   } finally {
     setBusy(false);
   }
 }
+
+async function editSelection(path, newPath) {
+  if (busy || !upload?.source.uploads) return;
+  notice();
+  const items = upload.source.uploads;
+  if (!newPath && items.length === 1) {
+    clearUpload();
+    syncForm();
+    return;
+  }
+  const next = newPath ? items.map(f => f.path === path ? {...f, path:newPath} : f)
+                       : items.filter(f => f.path !== path);
+  const mapping = new Map(next.map(f => [f.path, f.path === newPath ? path : f.path]));
+  setBusy(true);
+  try {
+    await previewDirect(next, mapping);
+  } finally {
+    setBusy(false);
+  }
+}
+
+function fileActions(file) {
+  const actions = node("div", "file-actions");
+  const folder = node("button", "plain file-folder", "目录");
+  const remove = node("button", "plain file-remove", "移除");
+  folder.setAttribute("aria-label", "设置目录 " + file.path);
+  remove.setAttribute("aria-label", "移除 " + file.path);
+  folder.onclick = () => {
+    const box = byId("folder-dialog");
+    box.dataset.path = file.path;
+    byId("folder-error").textContent = "";
+    byId("folder-file").textContent = file.path;
+    byId("folder-value").value = file.path.split("/").slice(0, -1).join("/");
+    box.showModal();
+  };
+  remove.onclick = () => editSelection(file.path).catch(error => notice(error.message));
+  actions.append(folder, remove);
+  return actions;
+}
+
+byId("folder-cancel").onclick = () => byId("folder-dialog").close();
+byId("folder-form").onsubmit = async event => {
+  event.preventDefault();
+  const box = byId("folder-dialog");
+  const path = box.dataset.path;
+  const base = path.split("/").at(-1);
+  const prefix = byId("folder-value").value.trim().replace(/\/$/, "");
+  byId("folder-save").disabled = true;
+  try {
+    await editSelection(path, prefix ? prefix + "/" + base : base);
+    box.close();
+  } catch (error) {
+    byId("folder-error").textContent = error.message;
+  } finally {
+    byId("folder-save").disabled = false;
+  }
+};
 
 function counts(target, file) {
   if (file.whole_file) target.append(" 整体对照");
@@ -224,6 +341,7 @@ async function changeFile(index) {
   const token = ++diffRequest;
   position = index;
   delta = null;
+  fileButton.disabled = true;
   byId("prev-change").disabled = index === 0;
   byId("next-change").disabled = index === current.files.length - 1;
   byId("file-position").textContent = (index + 1) + " / " + current.files.length;
@@ -242,6 +360,7 @@ async function changeFile(index) {
     if (next.path !== file.path) throw new Error("对比文件与记录不一致。");
     delta = next;
     renderDiff();
+    fileButton.disabled = !ready(current);
   } catch (error) {
     if (token !== diffRequest) return;
     panel.replaceChildren(node("p", "message", error.message));
@@ -252,6 +371,8 @@ async function changeFile(index) {
 function showChanges(row) {
   byId("project-review").hidden = !row.files.length;
   byId("change-count").textContent = row.files.length;
+  byId("unchanged-note").hidden = !row.untouched;
+  for (const id of ["prev-change", "next-change", "file-position"]) byId(id).hidden = row.files.length < 2;
   byId("unchanged-note").textContent = "另外 " + row.untouched + " 个原文件保持不变。";
   const buttons = row.files.map((file, index) => {
     const button = node("button");
@@ -305,7 +426,10 @@ function updateResult(row) {
     "已返工 " + row.repairs + " / " + row.max_repairs + " 次"].join(" · ");
   byId("project-summary").textContent = row.summary;
   showSteps(row);
-  downloadButton.disabled = !(row.status === "succeeded" && row.download_sha256 && row.files.length);
+  downloadButton.disabled = !ready(row);
+  fileButton.hidden = singleResult(row);
+  byId("download-label").textContent = singleResult(row) ? "下载修改稿" :
+    ["single", "multiple"].includes(row.source_kind) ? "下载全部文件 (ZIP)" : "下载完整项目";
   const retry = row.status === "failed" || row.status === "needs_attention";
   byId("project-retry").hidden = !retry || localJob !== row.id || !upload;
   byId("review-note").textContent = (retry ? "此次结果未通过，不能下载。可在协作详情中查看原因。" : "") +
@@ -328,7 +452,7 @@ function switchPage(id) {
   notice();
   byId("project-intake").hidden = !!id;
   byId("project-result").hidden = !id;
-  byId("project-review").hidden = byId("project-retry").hidden = downloadButton.disabled = true;
+  byId("project-review").hidden = byId("project-retry").hidden = downloadButton.disabled = fileButton.disabled = true;
   for (const name of ["result-name", "result-count", "project-steps", "project-status",
     "step-details", "diff-code", "changes-list", "review-note"]) byId(name).replaceChildren();
   byId("project-summary").textContent = "正在读取项目记录…";
@@ -362,7 +486,7 @@ async function start(demo) {
   notice();
   try {
     const body = demo ? {example: true} : {
-      filename: upload.filename, archive: upload.archive, sha256: upload.sha256,
+      ...upload.source, sha256: upload.sha256,
       task: byId("project-task").value.trim(), additions: additional(),
       files: upload.files.filter(f => chosen.has(f.path)).map(f => f.path),
       max_repairs: Number(byId("project-limit").value)
@@ -378,25 +502,32 @@ async function start(demo) {
   }
 }
 
-async function download() {
-  if (!current || downloadButton.disabled) return;
-  const job = current;
-  downloadButton.disabled = true;
+async function download(individual) {
+  const job = current, index = position;
+  if (!job) return;
+  const button = individual && !singleResult(job) ? fileButton : downloadButton;
+  if (button.disabled) return;
+  const sameView = () => current === job && (!individual || position === index);
+  button.disabled = true;
   notice();
   try {
-    const blob = await request(endpoint + "/" + job.id + "/download", undefined, true);
+    const suffix = individual ? "/files/" + index + "/download" : "/download";
+    const response = await request(endpoint + "/" + job.id + suffix, undefined, individual ? "file" : "zip");
+    const blob = await response.blob();
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()));
     const hash = Array.from(digest, n => n.toString(16).padStart(2, "0")).join("");
-    if (hash !== job.download_sha256) throw new Error("下载内容校验失败，请重新打开记录。");
-    if (current !== job) return;
+    const expected = individual ? response.headers.get("X-Content-SHA256") : job.download_sha256;
+    if (hash !== expected) throw new Error("下载内容校验失败，请重新打开记录。");
+    if (!sameView()) return;
     const link = node("a");
     link.href = URL.createObjectURL(blob);
-    link.download = job.filename.slice(0, -4) + "-modified.zip";
+    const base = ["single", "multiple"].includes(job.source_kind) ? "files" : job.filename.slice(0, -4);
+    link.download = individual ? job.files[index].path.split("/").at(-1) : base + "-modified.zip";
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
-    downloadButton.disabled = false;
+    button.disabled = false;
   } catch (error) {
-    if (current === job) notice(error.message);
+    if (sameView()) notice(error.message);
   }
 }
 
@@ -448,16 +579,23 @@ drop.ondragleave = () => drop.classList.remove("drag");
 drop.ondrop = event => {
   event.preventDefault();
   drop.classList.remove("drag");
-  const files = event.dataTransfer.files;
-  if (files.length === 1) preview(files[0]);
-  else notice("请一次拖入一个 ZIP 文件。");
+  if (Array.from(event.dataTransfer.items).some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
+    notice("请将目录打包为 ZIP，或选择目录中的文件。");
+    return;
+  }
+  const files = Array.from(event.dataTransfer.files);
+  if (files.length) preview(files);
 };
-byId("project-file").onchange = event => {
-  const file = event.target.files[0];
-  if (file) preview(file);
-};
+byId("append-files").onclick = () => byId("extra-files").click();
+for (const id of ["project-file", "extra-files"]) {
+  byId(id).onchange = event => {
+    const files = Array.from(event.target.files);
+    event.target.value = "";
+    if (files.length) preview(files, {append: id === "extra-files"});
+  };
+}
 byId("project-demo").onclick = () => start(true);
-byId("load-example").onclick = () => preview(null, true);
+byId("load-example").onclick = () => preview([], {example: true});
 byId("project-form").onsubmit = event => { event.preventDefault(); start(false); };
 byId("select-code").onclick = selectCode;
 byId("clear-files").onclick = () => { chosen.clear(); showFiles(); };
@@ -471,7 +609,8 @@ byId("next-change").onclick = () => changeFile(position + 1);
 for (const button of document.querySelectorAll("[data-diff]")) {
   button.onclick = () => { view = button.dataset.diff; renderDiff(); };
 }
-downloadButton.onclick = download;
+downloadButton.onclick = () => download(singleResult(current));
+fileButton.onclick = () => download(true);
 byId("close-projects").onclick = () => dialog.close();
 byId("open-projects").onclick = async () => {
   byId("record-error").textContent = "";
