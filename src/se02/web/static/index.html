@@ -6,6 +6,7 @@
   <title>FlowReview · Python 审查工作流</title>
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/designer.css">
+  <script defer src="/parallel.js"></script>
   <script defer src="/designer.js"></script>
   <script defer src="/acceptance.js"></script>
   <script defer src="/app.js"></script>
@@ -32,7 +33,7 @@
   <main class="wrap">
     <section class="setup" aria-labelledby="page-title">
       <div class="row heading">
-        <h1 id="page-title">审查工作台</h1>
+        <h1 id="page-title">代码审查与修复</h1>
         <div class="switch" aria-label="任务来源" role="group">
           <button id="use-demo" aria-pressed="true">离线示例</button>
           <button id="use-task" aria-pressed="false">在线需求</button>
@@ -123,7 +124,7 @@
             <button type="button" id="clear-flow" class="plain">恢复快捷设置</button>
           </div>
           <div id="requirements-field" hidden>
-            <label for="task-requirement">预期功能与边界条件</label>
+            <label for="task-requirement">修改目标、预期功能与边界条件</label>
             <textarea id="task-requirement" rows="2" maxlength="10000"
               placeholder="例如，total(values) 返回整数列表之和，空列表返回 0。"></textarea>
           </div>
@@ -189,6 +190,7 @@
             <button data-pane="reviews" aria-pressed="true">审查意见</button>
             <button data-pane="criteria" aria-pressed="false" hidden>验收用例</button>
             <button data-pane="behavior" aria-pressed="false" hidden>功能验收</button>
+            <button data-pane="parallel" aria-pressed="false" hidden>并行核对</button>
             <button data-pane="messages" aria-pressed="false">角色消息<span id="message-count"></span></button>
             <button data-pane="events" aria-pressed="false">事件记录</button>
           </div>
@@ -261,6 +263,15 @@
               <path id="wire" class="ghost-wire" visibility="hidden"></path>
             </svg>
           </div>
+          <section id="review-branches" aria-label="并行核对" hidden>
+            <div class="branch-wiring">
+              <strong>并行核对</strong>
+              <span class="branch-port">本轮源码</span>
+              <div id="branch-controls"></div>
+              <span class="branch-port">汇总结论</span>
+            </div>
+            <p id="branch-hint"></p>
+          </section>
           <div class="canvas-key">
             <span class="legend success">通过</span><span class="legend reject">退回</span>
             <span class="legend loop">修复与复审</span>

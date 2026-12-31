@@ -393,6 +393,55 @@ def check_behavior(page, url):
     expect(page.locator("#case-spec")).to_have_value("")
 
 
+def check_parallel(page, url):
+    page.set_viewport_size({"width": 1360, "height": 920})
+    page.goto(url)
+    expect(page.locator("#send-task")).to_be_enabled()
+    page.locator("#use-demo").click()
+    if page.locator("#clear-flow").is_visible():
+        page.locator("#clear-flow").click()
+    page.locator("#scenario").select_option("repair_pass")
+    page.locator("#max-repairs").select_option("2")
+    page.locator("#open-designer").click()
+    signature = page.locator('[data-branch="signature"]')
+    complexity = page.locator('[data-branch="complexity"]')
+    signature.drag_to(page.locator('[data-node="reviewer"]'))
+    expect(signature).to_have_attribute("aria-pressed", "true")
+    complexity.click()
+    expect(complexity).to_have_attribute("aria-pressed", "true")
+    page.locator("#undo-flow").click()
+    expect(complexity).to_have_attribute("aria-pressed", "false")
+    page.locator("#redo-flow").click()
+    expect(complexity).to_have_attribute("aria-pressed", "true")
+    page.locator("#flow-rule").select_option("progress")
+    page.locator("#store-flow").click()
+    page.locator("#apply-flow").click()
+    expect(page.locator("#plan-info")).to_contain_text("并行")
+    if not page.locator("#case-spec").is_visible():
+        page.locator("#open-cases").click()
+    page.locator("#sample-cases").click()
+    page.locator("#send-task").click()
+    expect(page.locator("#status")).to_have_text("审查通过")
+    page.locator('[data-pane="parallel"]').click()
+    expect(page.locator("#detail .review-branch")).to_have_count(4)
+    expect(page.locator("#detail")).to_contain_text("接口核对")
+    expect(page.locator("#detail")).to_contain_text("复杂度分析")
+    expect(page.locator("#detail")).to_contain_text("v2")
+    page.locator("#detail .branch-line").first.click()
+    expect(page.locator("#code .focused")).to_have_count(1)
+    page.locator("#version").select_option("1")
+    expect(page.locator("#detail")).to_contain_text("v1")
+    expect(page.locator("#detail")).to_contain_text("退回")
+    page.locator("#view-flow").click()
+    expect(signature).to_be_disabled()
+    expect(complexity).to_have_attribute("aria-pressed", "true")
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.locator("#designer").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    page.locator("#close-designer").click()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    expect(page.locator("#download")).to_be_enabled()
+
+
 def run(browser, upload):
     errors = []
     with tempfile.TemporaryDirectory() as work, local_server(work, upload=upload) as url:
@@ -416,6 +465,7 @@ def run(browser, upload):
             if not upload:
                 check_blank_canvas(page)
                 check_behavior(page, url)
+                check_parallel(page, url)
             assert not errors, errors
         finally:
             page.close()

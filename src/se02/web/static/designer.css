@@ -212,3 +212,28 @@
   #designer-foot { box-shadow:0 -4px 14px #15373308; }
   .canvas-key::after { content:"左右滑动画布，或用 − 缩小查看全图"; width:100%; color:var(--deep); }
 }
+
+#review-branches { padding:11px 20px; border-block:1px solid #dfeae8; background:#fff; }
+.branch-wiring,#branch-controls { display:flex; flex-wrap:wrap; align-items:center; gap:7px; }
+.branch-wiring { gap:8px 13px; font-size:13px; color:var(--ink); }
+.branch-port,#branch-hint { color:var(--muted); font-size:12px; }
+.branch-port { display:flex; align-items:center; gap:9px; }
+.branch-port:first-of-type::after,.branch-port:last-of-type::before { content:"→"; color:var(--accent); }
+#branch-controls button { border:1px solid #cfdddb; background:#fbfdfc; min-height:32px;
+  padding:4px 11px; font-size:13px; color:#365251; max-width:100%; overflow-wrap:anywhere; }
+#branch-controls button::before { content:"+"; color:#4d7774; }
+#branch-controls button[aria-pressed="true"] { border-color:#83c1b2; background:var(--soft); color:var(--deep); opacity:1; }
+#branch-controls button[aria-pressed="true"]::before { content:"✓"; color:var(--accent); }
+#branch-controls button:hover:not(:disabled) { border-color:var(--accent); }
+#branch-hint { margin-top:5px; line-height:1.55; overflow-wrap:anywhere; }
+#flow-map.attach-reviewer .reviewer .node-box { fill:#e0f6ee; stroke:var(--accent); stroke-width:3; stroke-dasharray:6 4; }
+@media(max-width:700px) {
+  #review-branches { padding:10px 12px; }
+  .branch-port { display:none; }
+  .branch-wiring { gap:7px; }
+}
+
+@media(max-height:840px), (max-width:970px) {
+  .studio-palette { order:-2; }
+  #review-branches { order:-1; }
+}

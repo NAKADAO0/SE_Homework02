@@ -139,6 +139,7 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
                         "/index.html": ("index.html", "text/html; charset=utf-8"),
                         "/styles.css": ("styles.css", "text/css; charset=utf-8"),
                         "/designer.css": ("designer.css", "text/css; charset=utf-8"),
+                        "/parallel.js": ("parallel.js", "text/javascript; charset=utf-8"),
                         "/acceptance.js": ("acceptance.js", "text/javascript; charset=utf-8"),
                         "/app.js": ("app.js", "text/javascript; charset=utf-8"),
                         "/designer.js": ("designer.js", "text/javascript; charset=utf-8"),

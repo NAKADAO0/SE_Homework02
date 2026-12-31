@@ -104,6 +104,7 @@ function updateControls() {
   $("analyst-hint").textContent = app.graph ? "角色和上限由画布决定。"
     : demo ? "先确定验收用例，逐轮对照源码。" : "按题面生成验收用例，增加一次模型请求。";
   document.querySelector("[data-pane=criteria]").hidden = !planned;
+  document.querySelector("[data-pane=parallel]").hidden = !(app.run?.panels?.length || app.graph?.parallel_agents?.length);
   const file = $("source-file").files[0];
   const valid = file && /\.py$/i.test(file.name) && file.size > 0 && file.size <= 32768;
   $("file-info").textContent = file
@@ -132,7 +133,7 @@ function updateControls() {
     || (taskMode && !$("online-task").value.trim());
   $("send-task").disabled = app.busy || !app.config || missingTask || (!demo && !live) || (fileMode && !valid);
   $("run-label").textContent = app.busy ? (app.run?.pending_decision ? "等待确认" : "运行中…")
-    : demo ? "运行示例" : fileMode ? "上传并审查" : "在线运行";
+    : demo ? "运行示例" : fileMode ? (Number($("max-repairs").value) ? "审查与修复" : "上传并审查") : "在线运行";
   const canResume = Boolean(app.run?.can_resume);
   $("recovery").hidden = !canResume;
   $("resume-run").hidden = !canResume;
@@ -419,7 +420,7 @@ function renderDetail() {
       block.append(el("pre", "testcase", "total([2, 3])  →  5\ntotal([])      →  0"));
     } else {
       if (app.mode==="file") {
-        entry("保留上传原稿").append(el("p", "", "你的文件会作为 v1 直接进入审查，修复时生成新版本。"));
+        entry("保留上传原稿").append(el("p", "", "上传的文件会保留为 v1。设置修复次数后，发现问题会按流程生成修复稿，复审通过后可下载。需要指定修改目标时，勾选需求分析并填写预期功能。"));
       } else {
         entry("在线生成").append(el("p","",canChange() ?
           "编码只读取初始需求。需求分析再接收补充要求，审查与修复使用更新后的题面。"
@@ -435,6 +436,8 @@ function renderDetail() {
     renderCriteria(run);
   } else if (app.tab === "behavior") {
     cases.detail(run, app.version);
+  } else if (app.tab === "parallel") {
+    renderReviewBranches(run, app.version, {el,entry,focusEvidence});
   } else if (app.tab === "messages") {
     for (const item of run.messages) {
       const block = entry(roles[item.sender] + " → " + roles[item.receiver], kinds[item.kind]);
@@ -793,7 +796,7 @@ $("max-repairs").onchange = () => reset(app.mode);
 $("version").onchange = event => {
   app.version = Number(event.target.value);
   renderCode();
-  if (app.tab === "behavior") renderDetail();
+  if (app.tab === "behavior" || app.tab === "parallel") renderDetail();
 };
 document.querySelectorAll("[data-pane]").forEach(b => {
   b.onclick = () => { app.tab = b.dataset.pane; renderDetail(); };

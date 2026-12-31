@@ -15,7 +15,6 @@ from se02.domain.graph import template
 from se02.domain.parallel import AgentSpec
 from se02.inspection import inspect_run
 from se02.providers import MockProvider
-from se02.providers.mock import GOOD_CODE
 from se02.workflow import Workflow, WorkflowConfig
 
 TASK = Task(task_id="task1", description=DEMO_TASK)
