@@ -23,6 +23,11 @@
 - [角色间的用例传递](../tests/test_analyst_workflow.py) 检查需求分析、编码、初审、修复和复审共用一份用例。对用例内容或源码的未授权改动会导致归档检查失败。
 - [恢复测试](../tests/test_recovery.py) 验证中断恢复、受损文件拒绝、重启后重新读取、保留原记录和跳过已完成模型请求。
 
+## 并行执行验收
+
+- [调度和结果核对](../tests/test_comparison.py)用线程同步屏障验证三组任务同时开始，比较初稿与验收标准，并区分上限为 0、无解和中断三种情况。
+- [网页对照测试](../tests/test_web_comparison.py)核对并发隔离、启动前写入失败、服务重启、单个分支损坏与独立恢复。浏览器测试切换各组结果，并核对下载权限。
+
 ## 2. 人工语义验收
 
 选择 [空列表求和](../examples/tasks/sum.txt)、[括号配对](../examples/tasks/brackets.txt) 或 [按顺序去重](../examples/tasks/unique.txt) 的题面，按 [命令行说明](CLI_GUIDE.md) 配置模型。发送前确认题面与源码适合交给所选服务。

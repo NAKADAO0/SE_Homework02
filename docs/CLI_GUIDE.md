@@ -24,6 +24,16 @@ python -m se02 acm-review --source src/se02/examples/cses1643_v1.py
 
 `--json` 将结果输出到标准输出。进度使用标准错误流，添加 `--quiet` 可隐藏进度。用 `run_dir` 与 `final_code_ref` 拼接最终源码路径，并查看 `final_review_ref` 的版本和结论。
 
+## 并行比较离线结果
+
+```powershell
+$trial = python -m se02 compare --scenario repair_pass --with-analyst --output-dir runs/compare --json | ConvertFrom-Json
+$trial.branches | Format-Table max_repairs,repair_count,status,versions,messages
+python -m se02 inspect $trial.branches[1].run_dir
+```
+
+`compare` 支持五种离线场景，不接收任务文件、上传源码或在线提供者。`comparable` 表示三份结果能否用于比较，`minimum_passing_budget` 表示本次示例通过复审所需的最小上限，可能为 0。模拟失败、证据不一致或没有分支通过时该值为 `null`。退出码 0 表示成功生成对照报告，具体结论需查看各分支状态。
+
 ## 复核一次已完成的运行
 
 在 PowerShell 中用同一份记录生成两种报告。

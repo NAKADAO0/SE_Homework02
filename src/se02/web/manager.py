@@ -1,4 +1,4 @@
-"""Isolated UI job history and one background workflow worker."""
+"""Serialize incoming actions. Only offline comparison branches run concurrently."""
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from se02 import __version__
 from se02.application import DEMO_TASK, build_http_provider, check_input
+from se02.comparison import LIMITS, comparison_report, run_parallel
 from se02.config import Settings
 from se02.domain import CodeArtifact, ExecutionEvent, Task, ValidationError
 from .projection import completed_view, public_event
@@ -63,7 +64,7 @@ class JobManager:
                           if provider_factory is None and self.settings.has_http_settings else None)
         self._lock = RLock()
         self._jobs = {}
-        self._active = None
+        self._active = self._closed = False
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='se02-web')
         self._directory('ui_metadata').mkdir(parents=True, exist_ok=True)
         self._directory('artifacts').mkdir(parents=True, exist_ok=True)
@@ -114,7 +115,13 @@ class JobManager:
                 required = {'id','title','task','mode','scenario','status','created_at','repair_count','current_node','core_run_id','error','result','max_repairs'}
                 if not isinstance(job, dict) or type(job.get("with_analyst", False)) is not bool:
                     continue
-                names = set(job) - {"with_analyst", "recovery"}
+                names = set(job) - {"with_analyst", "recovery", "comparison"}
+                if "comparison" in job and (
+                    not isinstance(job["comparison"], str) or not ID.fullmatch(job["comparison"])
+                    or job.get("mode") != "mock" or job.get("task") != DEMO_TASK or "with_analyst" not in job
+                    or "uploaded_source" in job or "recovery" in job
+                ):
+                    continue
                 if "recovery" in job:
                     origin = job["recovery"]
                     if (not isinstance(origin, dict) or set(origin) != {"job", "run", "task"}
@@ -145,8 +152,15 @@ class JobManager:
 
     def runs(self):
         with self._lock:
-            return {'runs':[self.safe({**{k:j[k] for k in ('id','title','status','mode','scenario','created_at','repair_count')},'filename':j.get('filename')})
-                for j in sorted(self._jobs.values(), key=lambda j:j['created_at'], reverse=True)]}
+            rows = []
+            for job in sorted(self._jobs.values(), key=lambda item: item["created_at"], reverse=True):
+                row = {key: job[key] for key in ("id", "title", "status", "mode", "scenario",
+                                                "created_at", "repair_count", "max_repairs")}
+                row["filename"] = job.get("filename")
+                if "comparison" in job:
+                    row["comparison"] = job["comparison"]
+                rows.append(row)
+            return self.safe({"runs": rows})
 
     def _checkpoint(self, job):
         if job["status"] != "failed" or not job.get("core_run_id"):
@@ -154,7 +168,7 @@ class JobManager:
         if job["mode"] == "http" and not self.config()["live_available"]:
             raise ApiError(400, "Configure the model before retrying an online job")
         try:
-            task_id = job.get("recovery", {}).get("task", job["id"])
+            task_id = job.get("recovery", {}).get("task", job.get("comparison", job["id"]))
             original_task = Task(task_id=task_id, description=job["task"])
             folder = self._artifact(job, "state.json").parent
             record, _ = load_recovery(folder, credential=self._secret, expected_task=original_task)
@@ -179,10 +193,13 @@ class JobManager:
         # A retry removes the simulated outage. The original demonstration retains its failure.
         if previous["mode"] == "mock" and previous["scenario"] in {"call_failure", "repair_failure"}:
             previous["scenario"] = "repair_pass"
+        previous.pop("comparison", None)
         previous["recovery"] = origin
         return self._enqueue(previous)
 
     def submit(self, body):
+        if isinstance(body, dict) and "compare" in body:
+            return self._compare(body)
         if isinstance(body, dict) and set(body) == {"resume"}:
             return self._retry(body["resume"])
         allowed = {"task", "mode", "scenario", "max_repairs", "filename", "source", "with_analyst"}
@@ -236,21 +253,75 @@ class JobManager:
             job.update(title=filename, filename=filename, uploaded_source=source)
         return self._enqueue(job)
 
-    def _enqueue(self, job):
+    def _compare(self, body):
+        scenario = body.get("scenario", "repair_pass")
+        analyst = body.get("with_analyst", False)
+        if (body["compare"] is not True or set(body) - {"compare", "scenario", "with_analyst"}
+                or type(analyst) is not bool or not isinstance(scenario, str) or scenario not in SCENARIOS):
+            raise ApiError(400, "A comparison accepts only an offline scenario and optional analyst")
+        group = uuid4().hex
+        jobs = [
+            {"comparison": group, "mode": "mock", "scenario": scenario, "with_analyst": analyst,
+             "max_repairs": limit, "title": DEMO_TASK.splitlines()[0][:80], "task": DEMO_TASK}
+            for limit in LIMITS
+        ]
+        self._schedule(jobs)
+        return {"comparison": group}
+
+    def comparison(self, group):
+        if not isinstance(group, str) or not ID.fullmatch(group):
+            raise ApiError(404, "Comparison not found")
         with self._lock:
-            if self._active is not None:
+            rows = [job for job in self._jobs.values() if job.get("comparison") == group]
+            if len(rows) != len(LIMITS) or len({(j["scenario"], j["with_analyst"]) for j in rows}) != 1:
+                raise ApiError(404, "Comparison not found or incomplete")
+            identifiers = [job["id"] for job in rows]
+        try:
+            return comparison_report([self.snapshot(ident) for ident in identifiers])
+        except ValidationError:
+            raise ApiError(404, "Inconsistent comparison records") from None
+
+    def _enqueue(self, job):
+        self._schedule([job])
+        return {"id": job["id"]}
+
+    def _schedule(self, jobs):
+        with self._lock:
+            if self._closed:
+                raise ApiError(503, "Worker closed")
+            if self._active:
                 raise ApiError(409, "A workflow is already running")
-            identifier = uuid4().hex
-            job.update(id=identifier, status="pending", created_at=datetime.now(timezone.utc).isoformat(),
-                       repair_count=0, current_node=None, core_run_id=None, error=None, result=None)
+            # No task starts until every branch has an independent, persisted identity.
+            created = []
             try:
-                self._save(job)
-            except OSError:
-                raise ApiError(500,'Cannot persist UI job') from None
-            self._jobs[identifier] = job
-            self._active = identifier
-            self._executor.submit(self._execute, identifier)
-            return {'id':identifier}
+                for job in jobs:
+                    identifier = uuid4().hex
+                    job.update(id=identifier, status="pending", created_at=datetime.now(timezone.utc).isoformat(),
+                               repair_count=0, current_node=None, core_run_id=None, error=None, result=None)
+                    for suffix in (".tmp", ".json"):
+                        target = self._directory("ui_metadata", identifier + suffix)
+                        if target.exists():
+                            raise ApiError(500, "Job identifier collision")
+                        created.append(target)
+                    self._save(job)
+            except (OSError, ApiError):
+                for target in created:
+                    target.unlink(missing_ok=True)
+                raise ApiError(500, "Cannot persist UI job") from None
+            self._jobs.update({job["id"]: job for job in jobs})
+            self._active = True
+            self._executor.submit(self._run_group, jobs)
+
+    def _run_group(self, jobs):
+        try:
+            if len(jobs) == 1:
+                self._execute(jobs[0]["id"])
+            else:
+                ids = {job["max_repairs"]: job["id"] for job in jobs}
+                run_parallel(lambda limit: self._execute(ids[limit]))
+        finally:
+            with self._lock:
+                self._active = False
 
     def _execute(self, identifier):
         try:
@@ -277,7 +348,7 @@ class JobManager:
                     code = CodeArtifact(artifact_id="upload-" + identifier, version=1,
                                         source=job["uploaded_source"], explanation="Original uploaded Python source")
                 result = workflow.run(
-                    Task(task_id=identifier, description=job["task"]),
+                    Task(task_id=job.get("comparison", identifier), description=job["task"]),
                     WorkflowConfig(max_repairs=job["max_repairs"], with_analyst=job.get("with_analyst", False)),
                     initial_code=code,
                 )
@@ -295,9 +366,6 @@ class JobManager:
                     self._save(self._jobs[identifier])
                 except (OSError, ApiError):
                     pass
-        finally:
-            with self._lock:
-                self._active = None
 
     def _artifact(self, job, ref):
         core = job['core_run_id']
@@ -336,6 +404,8 @@ class JobManager:
                         plan=None, workflow_version=None, filename=job.get("filename"),
                         inspection=None, events=[], versions=[], reviews=[], review=None,
                         messages=[], fixes=[], diff="")
+        if "comparison" in job:
+            snapshot["comparison"] = job["comparison"]
         snapshot["can_resume"] = False
         if job["status"] == "failed":
             try:
@@ -367,4 +437,6 @@ class JobManager:
         return snapshot['versions'][-1]['source'].encode('utf-8')
 
     def close(self):
+        with self._lock:
+            self._closed = True
         self._executor.shutdown(wait=True, cancel_futures=False)
