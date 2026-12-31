@@ -14,7 +14,7 @@ import zipfile
 
 
 MAX_BYTES = 200 * 1024 * 1024
-ROOT_FILES = {"README.md", "Design.md", "pyproject.toml", ".gitignore", "config.example.toml"}
+ROOT_FILES = {"README.md", "Design.md", "Desgin.md", "pyproject.toml", ".gitignore", "config.example.toml"}
 TREES = {"src", "tests", "examples", "docs"}
 EXTENSIONS = {".py", ".md", ".toml", ".json", ".txt"}
 BLOCKED = {"private", "runs", ".git", ".venv", "venv", "__pycache__", "node_modules", "dist", "build"}

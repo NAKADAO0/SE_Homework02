@@ -20,7 +20,8 @@ class PackagingTests(unittest.TestCase):
         self.root = Path(self.temp.name) / "project"
         self.root.mkdir()
         self.write("pyproject.toml", '[project]\nname="fixture"\nversion="1.2.3"\n')
-        for name in ("README.md", "Design.md", ".gitignore", "src/pkg/__init__.py",
+        for name in ("README.md", "Design.md", "Desgin.md", ".gitignore", "src/pkg/__init__.py",
+                     "docs/screenshots/project-review.png", "docs/WALKTHROUGH.md",
                      "tests/test_sample.py", "examples/demo.py", "docs/guide.md",
                      "config.example.toml", "scripts/build_release.py"):
             self.write(name, "# sample\n")
@@ -46,7 +47,8 @@ class PackagingTests(unittest.TestCase):
         first = self.output.read_bytes()
         with zipfile.ZipFile(self.output) as archive:
             names = set(archive.namelist())
-            expected = {"pyproject.toml", "README.md", "Design.md", ".gitignore",
+            expected = {"pyproject.toml", "README.md", "Design.md", "Desgin.md", ".gitignore",
+                        "docs/screenshots/project-review.png", "docs/WALKTHROUGH.md",
                         "src/pkg/__init__.py", "tests/test_sample.py", "examples/demo.py",
                         "docs/guide.md", "config.example.toml", "scripts/build_release.py"}
             self.assertEqual(names, expected | {"MANIFEST.json"})
