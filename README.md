@@ -1,6 +1,6 @@
-# Lab2 · 三个 Agent 如何审查和修复同一份代码
+# Lab2 · FlowReview 代码审查与修复工作流
 
-编码 Agent 生成第一个 Python 版本，审查 Agent 决定是否退回，修复 Agent 根据问题清单产生下一版。每一次复审都绑定对应的代码版本。也可以直接上传自己的文件，保留原始代码，从审查开始。
+给出函数需求，或上传 Python 文件。编码、审查和修复三个 Agent 共享任务与版本记录。打开可选的需求分析 Agent，可以在生成代码前确定验收用例，观察同一条用例在哪轮失败、对应哪行代码，以及修复后如何复审。
 
 [架构和数据契约](Design.md) · [使用文档](docs/CLI_GUIDE.md) · [验收用例](docs/ACCEPTANCE.md)
 
@@ -23,13 +23,31 @@ python -m se02 acm-review --source src/se02/examples/cses1643_v1.py
 
 三个入口都使用固定的离线示例。CSES 1643 演示只识别配套源码及修复版。审查通过表示当前检查接受了候选代码，业务正确性仍需独立测试。
 
-## 用浏览器看三角色协作
+## 观察四个角色如何协作
+
+```powershell
+$run = python -m se02 demo --scenario repair_pass --with-analyst --quiet --json | ConvertFrom-Json
+python -m se02 inspect $run.run_dir
+```
+
+| 角色 | 在本例中作出的决定 | 可核对的文件 |
+| --- | --- | --- |
+| 需求分析 | 把求和要求拆成混合整数、空列表和全负数三个用例 | `criteria.json` |
+| 编码 | 生成实现并记录函数行为，上传入口直接保留原稿 | `code/v1.py` |
+| 审查 | 追踪空列表分支到第 2 行，给出 `EMPTY_SUM` 问题 | `reviews/review_0.json` |
+| 修复 | 按问题编号修改空列表分支，交给审查角色复核 | `fixes/fix_v2.json`、`code/v2.py` |
+
+再次审查使用原来的用例。输出中 `EMPTY=missed` 变为 `EMPTY=met`。这些判断来自对源码的静态分析，程序不会执行待审源码。离线求和示例的响应由固定数据提供，实际使用自己的代码时请配置模型服务。
+
+## 用浏览器查看协作过程
 
 保持上面的 `PYTHONPATH` 设置，执行 `python -m se02.web --port 8763`，打开[本机工作台](http://127.0.0.1:8763)，选择“修复后通过”并点击“运行示例”。
 
 1. 初审指出 v1 在空列表时返回了 `None`。打开“差异”，可以看到 v2 去掉了错误的条件分支。
 2. 在“角色消息”核对 11 条消息的收发方和产物路径。在“事件记录”检查第二次修复为什么跳过。
-3. 切换到“持续退回”，将修复上限设为 0。第一次退回就转为“待人工处理”，无法下载终稿。
+3. 勾选“需求分析 Agent”并再次运行。此时有 16 条消息。在“验收用例”中，分别点击空列表行的 v1 和 v2 标签定位源码。
+4. 保留至少 1 次修复额度，切换到“修复时中断”。点击“从中断处继续”，新记录会复用已完成的分析、编码和初审，原记录保持不变。
+5. 切换到“持续退回”，将修复上限设为 0。第一次退回就转为“待人工处理”，无法下载终稿。
 
 页面上的离线示例使用固定响应，实际调用角色、写入版本并校验归档。完整说明见[网页操作和本机接口](docs/WEB_UI.md)。
 
@@ -47,9 +65,13 @@ python -m se02 inspect $run.run_dir --json
 
 ```mermaid
 flowchart TD
-    T[任务描述] --> C[编码 Agent]
+    T[任务描述] --> A{开启需求分析}
+    A -->|是| P[需求分析 Agent 生成验收用例]
+    P --> I{提供了原稿}
+    A -->|否| I
+    I -->|否| C[编码 Agent]
     C --> V[保存当前版本]
-    U[上传原文件] --> V
+    I -->|是| V
     V --> L{本地规则是否发现问题}
     L -->|未启用或无问题| R[审查 Agent]
     L -->|有问题| F[记录失败报告]
@@ -61,7 +83,7 @@ flowchart TD
     B -->|无| N[needs_attention]
 ```
 
-每次运行都会打印独立的运行目录。先读 `run.json` 核对软件版本、输入方式和允许的修复次数，再读 `state.json` 确认终态，沿 `messages.jsonl` 中的 `payload_ref` 找到对应版本。比较 `code/v1.py` 和 `code/v2.py`，再看 `reviews/review_0.json`、`fixes/fix_v2.json` 和 `reviews/review_1.json`。节点与模型尝试在 `events.jsonl` 中分开记录。运行失败会保留已完成的产物。
+成功运行独立保存在各自的目录中。先读 `run.json` 核对软件版本、输入方式和允许的修复次数，再读 `state.json` 确认终态，沿 `messages.jsonl` 中的 `payload_ref` 找到对应版本。比较 `code/v1.py` 和 `code/v2.py`，再看 `reviews/review_0.json`、`fixes/fix_v2.json` 和 `reviews/review_1.json`。节点与模型尝试在 `events.jsonl` 中分开记录。运行失败会保留已完成的产物。
 
 ## 审查自己的代码
 
@@ -87,4 +109,5 @@ python scripts/build_release.py
 
 - [架构说明](Design.md) 和 [编排扩展](docs/WORKFLOW_GUIDE.md) 解释版本绑定、角色替换与本地检查。
 - [Web 接口](docs/WEB_UI.md) 和 [模型适配](docs/HTTP_PROVIDER.md) 说明配置、超时与错误。
-- [验收用例](docs/ACCEPTANCE.md) 列出离线场景、预期结果和解压后的检查步骤。
+- [验收用例](docs/ACCEPTANCE.md) 给出离线场景、对应测试和解压后的检查步骤。需要调用真实模型时，请按 [命令行说明](docs/CLI_GUIDE.md) 配置验收脚本。
+- [存储示例](examples/infrastructure_demo.py) 在初审后保存检查点。要查看最终代码和复审结果，请使用上面的 `demo` 命令。

@@ -1,4 +1,7 @@
-"""Stage one Mock code/review exchange; intentionally not a workflow runner."""
+"""Save a mock code and review checkpoint.
+
+For a terminal result, run python -m se02 demo --scenario repair_pass.
+"""
 
 import argparse
 from dataclasses import replace
@@ -54,13 +57,14 @@ def main() -> int:
                                           artifact_version=1, elapsed_ms=(perf_counter() - started) * 1000))
         review_message = store.append_message(Message(message_id="review-to-workflow", run_id=store.run_id,
                                                       sender="reviewer", receiver="workflow", kind="review", payload_ref=report_ref))
-        # This example stops at a checkpoint. Only a future orchestrator may decide a workflow terminal state.
+        # Keep the checkpoint open. Workflow owns the repair decision and terminal status.
         state = replace(state, current_node="awaiting_workflow", artifact_refs=(task_ref, code_ref, report_ref),
                         message_refs=(task_message, code_message, review_message))
         store.save_state(state)
         print(json.dumps({"mode": "mock-fixture-checkpoint", "scenario": args.scenario,
                           "run_dir": str(store.run_dir), "status": state.status,
-                          "review_verdict": report.verdict, "workflow_complete": False}, ensure_ascii=True))
+                          "current_node": state.current_node, "review_verdict": report.verdict,
+                          "workflow_complete": False}, ensure_ascii=True))
         return 0
     except DomainError as exc:
         print(f"Infrastructure example failed: {exc}", file=sys.stderr)

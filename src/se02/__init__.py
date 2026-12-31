@@ -1,3 +1,3 @@
-"""Three-agent coding, review and repair workflow."""
+"""Coding, review and repair with optional requirements analysis."""
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"

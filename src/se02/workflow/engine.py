@@ -3,7 +3,7 @@
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from se02.agents import Agent, CodingAgent, RepairAgent, ReviewAgent
+from se02.agents import Agent, AgentOutput, CodingAgent, RepairAgent, RequirementsAgent, ReviewAgent
 from se02.domain import CodeArtifact, ExecutionEvent, Role, Task, ValidationError
 from se02.domain.plan import RunPlan
 from se02.providers import Provider
@@ -29,6 +29,7 @@ class Workflow:
         self.on_event = on_event
         self.root = Path(root)
         self.agents: dict[Role, Agent] = {
+            "analyst": RequirementsAgent(provider),
             "coder": CodingAgent(provider),
             "reviewer": ReviewAgent(provider),
             "fixer": RepairAgent(provider),
@@ -56,12 +57,31 @@ class Workflow:
         if initial_code is not None and (not isinstance(initial_code, CodeArtifact) or initial_code.version != 1):
             raise ValidationError("initial_code must be a version 1 CodeArtifact")
         plan = RunPlan(entry="upload" if initial_code is not None else "task",
-                       max_repairs=config.max_repairs, review_checks=self._checks)
+                       max_repairs=config.max_repairs, review_checks=self._checks,
+                       with_analyst=config.with_analyst)
+        return self._execute(task, plan, initial_code)
+
+    def resume(self, directory: str | Path, *, credential: str | None = None,
+               expected_task: Task | None = None) -> RunResult:
+        """Revalidate and copy prior node outputs into a new run before making another request."""
+        from .recovery import load_recovery
+
+        previous, reused = load_recovery(directory, credential=credential, expected_task=expected_task)
+        plan = previous.metadata.plan
+        if plan.review_checks != self._checks:
+            raise ValidationError("recovery must retain the original review checks")
+        original = previous.versions[0] if plan.entry == "upload" else None
+        return self._execute(previous.task, plan, original, resumed_from=previous.state.run_id, reused=reused)
+
+    def _execute(self, task: Task, plan: RunPlan, initial_code: CodeArtifact | None, *,
+                 resumed_from: str | None = None, reused: Mapping[str, AgentOutput] | None = None) -> RunResult:
         # Creation errors propagate. No run exists yet to receive a failed snapshot.
         journal = RunJournal(ArtifactStore.create(self.root), self.on_event)
-        runner = NodeRunner(task, dict(self.agents), journal)
+        runner = NodeRunner(task, dict(self.agents), journal, reused=reused or {})
         try:
-            journal.prepare(task, plan)
+            journal.prepare(task, plan, resumed_from=resumed_from, reused_nodes=tuple(runner.reused))
+            if plan.with_analyst:
+                runner = runner.analyze()
             code = runner.initial(initial_code)
             for step in plan.rounds():
                 report = runner.review(step, code)

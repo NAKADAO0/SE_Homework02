@@ -98,6 +98,64 @@ def check_upload(page, root):
     assert next(root.glob("artifacts/*/*/code/v1.py")).read_bytes() == raw
 
 
+def check_analyst(page, *, upload):
+    page.set_viewport_size({"width": 1360, "height": 920})
+    send = page.locator("#send-task")
+    if upload:
+        page.locator("#use-file").click()
+        page.locator("#source-file").set_input_files(
+            dict(name="sum.py", mimeType="text/x-python", buffer=GOOD_CODE.encode())
+        )
+    else:
+        page.locator("#use-demo").click()
+        page.locator("#scenario").select_option("repair_pass")
+        page.locator("#max-repairs").select_option("2")
+    page.locator("#with-analyst").check(timeout=3000)
+    if upload:
+        expect(send).to_be_disabled()
+        page.locator("#task-requirement").fill("实现 total(values)，空列表返回 0。")
+    expect(page.locator("#steps li").first).to_contain_text("需求分析")
+    send.click()
+    expect(page.locator("#status")).to_have_text("审查通过")
+    expect(send).to_be_enabled()
+    expect(page.locator("#steps li")).to_have_count(3 if upload else 5)
+    page.locator("[data-pane=criteria]").click()
+    expect(page.locator(".case-card")).to_have_count(3)
+    expect(page.locator("#detail")).to_contain_text("total([])")
+    if not upload:
+        expect(page.locator("#message-count")).to_have_text("16")
+        expect(page.locator("#detail")).to_contain_text("EMPTY_SUM")
+        page.locator('[data-case="EMPTY"][data-version="1"]').click()
+        expect(page.locator("#version")).to_have_value("1")
+        expect(page.locator("#code .focused")).to_contain_text("else None")
+        page.locator('[data-case="EMPTY"][data-version="2"]').click()
+        expect(page.locator("#version")).to_have_value("2")
+        expect(page.locator("#code .focused")).to_contain_text("return sum(values)")
+        page.reload()
+        expect(page.locator("#with-analyst")).to_be_checked()
+        expect(page.locator(".case-card")).to_have_count(3)
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    expect(page.locator("#download")).to_be_enabled()
+
+
+def check_recovery(page):
+    page.locator("#scenario").select_option("repair_failure")
+    page.locator("#send-task").click()
+    expect(page.locator("#status")).to_have_text("执行失败")
+    expect(page.locator("#download")).to_be_disabled()
+    expect(page.locator("#resume-run")).to_be_enabled(timeout=3000)
+    page.locator("#resume-run").click()
+    expect(page.locator("#status")).to_have_text("审查通过")
+    expect(page.locator("#run-info")).to_contain_text("复用 3 个节点")
+    expect(page.locator("#steps li").first).to_contain_text("已复用")
+    expect(page.locator("#download")).to_be_enabled()
+    expect(page.locator("#resume-run")).to_be_hidden()
+    page.locator("#open-history").click()
+    expect(page.locator("#history-list")).to_contain_text("修复时中断")
+    page.locator("#close-history").click()
+
+
 def run(browser, upload):
     errors = []
     with tempfile.TemporaryDirectory() as work, local_server(work, upload=upload) as url:
@@ -113,6 +171,9 @@ def run(browser, upload):
                 check_upload(page, Path(work))
             else:
                 check_scenarios(page)
+            check_analyst(page, upload=upload)
+            if not upload:
+                check_recovery(page)
             assert not errors, errors
         finally:
             page.close()

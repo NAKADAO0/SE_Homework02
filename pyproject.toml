@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "se02-workflow"
-version = "0.6.0"
-description = "Three-agent code review workflow with CLI and HTTP model support"
+version = "0.7.0"
+description = "Code review, acceptance checks and verified recovery for small Python tasks"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []

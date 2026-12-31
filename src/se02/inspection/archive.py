@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from se02.domain import (CodeArtifact, ExecutionEvent, FixResult, Message, ReviewReport,
+from se02.domain import (AcceptancePlan, CodeArtifact, ExecutionEvent, FixResult, Message, ReviewReport,
                          RunState, Task, ValidationError)
 from se02.domain.plan import RunMetadata
 from se02.storage.reader import RunReader
@@ -22,6 +22,7 @@ class RunArchive:
     fixes: tuple[FixResult, ...]
     messages: tuple[Message, ...]
     events: tuple[ExecutionEvent, ...]
+    criteria: AcceptancePlan | None = None
 
 
 def _messages(reader, state):
@@ -41,9 +42,9 @@ def _messages(reader, state):
     return tuple(messages)
 
 
-def _outputs(reader, state):
+def _outputs(reader, state, criteria):
     refs = state.artifact_refs
-    known = ["task.json", "run.json"]
+    known = ["task.json", "run.json", "criteria.json"]
     versions, reports, fixes = [], [], []
     for version in (1, 2, 3):
         path, meta = f"code/v{version}.py", f"code/v{version}.json"
@@ -73,7 +74,9 @@ def _outputs(reader, state):
         versions.append(artifact)
         if review in refs:
             report = ReviewReport.from_dict(reader.document(review))
-            report.validate_for(artifact)
+            report.validate_criteria(artifact, criteria)
+            if criteria is not None and report.criteria_sha256 != criteria.digest():
+                raise ValidationError("review lacks the original acceptance digest")
             reports.append(report)
     # Never open an arbitrary reference supplied by state.json.
     if tuple(name for name in known if reader.exists(name)) != refs:
@@ -86,7 +89,7 @@ def _validate_outcome(record: RunArchive):
     if metadata:
         if metadata.run_id != state.run_id or state.repair_count > metadata.plan.max_repairs:
             raise ValidationError("Run metadata or repair budget is inconsistent")
-    if state.status == "failed":
+    if state.status in {"running", "failed"}:
         if state.repair_count not in (len(record.fixes), len(record.fixes) + 1):
             raise ValidationError("Invalid repair count for failed run")
         return
@@ -102,23 +105,51 @@ def _validate_outcome(record: RunArchive):
 
 
 def inspect_run(directory: str | Path) -> RunArchive:
-    """Read exactly one terminal run. Never import or execute a recorded source file."""
+    """Only completed or failed runs can be inspected for delivery."""
+    return _load(directory, recovery=False)
+
+
+def inspect_checkpoint(directory: str | Path) -> RunArchive:
+    """Load a verified prefix for an explicit restart. Never treat it as a final result."""
+    record = _load(directory, recovery=True)
+    if not record.task or not record.metadata or record.state.current_node == "setup":
+        raise ValidationError("a recovery checkpoint needs the task and run configuration")
+    if record.metadata.plan.entry == "upload" and not record.versions:
+        raise ValidationError("the original upload was not saved")
+    if "custom" in record.metadata.plan.review_checks:
+        raise ValidationError("custom review checks cannot be reconstructed")
+    return record
+
+
+def _load(directory: str | Path, *, recovery: bool) -> RunArchive:
     reader = RunReader(directory)
     state = RunState.from_dict(reader.document("state.json"))
-    if state.run_id != reader.root.name or state.status not in {"succeeded", "needs_attention", "failed"}:
-        raise ValidationError("Expected a terminal run in its own run directory")
+    allowed = {"failed", "running"} if recovery else {"succeeded", "needs_attention", "failed"}
+    if state.run_id != reader.root.name or state.status not in allowed:
+        raise ValidationError("unexpected run state or directory identity")
     task = Task.from_dict(reader.document("task.json")) if "task.json" in state.artifact_refs else None
     if task is None and not (state.status == "failed" and state.current_node == "setup"):
         raise ValidationError("Missing task")
     metadata = None
     if "run.json" in state.artifact_refs:
         metadata = RunMetadata.from_dict(reader.document("run.json"))
-    versions, reports, fixes = _outputs(reader, state)
+    criteria = None
+    if "criteria.json" in state.artifact_refs:
+        if not task or not metadata or not metadata.plan.with_analyst:
+            raise ValidationError("unexpected acceptance plan")
+        criteria = AcceptancePlan.from_dict(reader.document("criteria.json"))
+        criteria.validate_for(task)
+    elif metadata and metadata.plan.with_analyst and not (
+            state.status in {"failed", "running"} and state.current_node in {"analyst", "setup"}):
+        raise ValidationError("missing acceptance plan")
+    versions, reports, fixes = _outputs(reader, state, criteria)
+    if versions and metadata and metadata.plan.with_analyst and criteria is None:
+        raise ValidationError("code precedes acceptance planning")
     messages = _messages(reader, state)
     events = tuple(ExecutionEvent.from_dict(row) for row in reader.records("events.jsonl"))
     if not events or any(event.run_id != state.run_id for event in events):
         raise ValidationError("Missing events or event from another run")
-    record = RunArchive(state, metadata, task, versions, reports, fixes, messages, events)
+    record = RunArchive(state, metadata, task, versions, reports, fixes, messages, events, criteria)
     _validate_outcome(record)
     validate_timeline(record)
     return record
