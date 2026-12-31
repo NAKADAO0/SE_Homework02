@@ -38,7 +38,8 @@ class PackagingTests(unittest.TestCase):
     def test_whitelist_manifest_checksum_and_repeatability(self):
         for name in ("unknown.py", "src/pkg/unknown.exe", "docs/.env.production",
                      "docs/settings.env", "docs/private/notes.md", "runs/result.py", "release/live-log.json",
-                     "src/pkg/__pycache__/cache.py", "docs/old.zip", "docs/secret.md"):
+                     "src/pkg/__pycache__/cache.py", "docs/old.zip", "docs/secret.md",
+                     "docs/ITERATIONS.md"):
             self.write(name, "do not distribute")
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stderr)

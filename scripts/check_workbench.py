@@ -108,6 +108,7 @@ def run(browser, upload):
         try:
             page.goto(url)
             expect(page.locator("#send-task")).to_be_enabled()
+            expect(page.locator("footer span").first).to_have_text("FlowReview")
             if upload:
                 check_upload(page, Path(work))
             else:

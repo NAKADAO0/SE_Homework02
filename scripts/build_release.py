@@ -24,6 +24,8 @@ KEY_MATERIAL = re.compile(rb"(?:sk-[A-Za-z0-9_-]{20,}|-----BEGIN (?:[A-Z ]*PRIVA
 
 def allowed(relative: Path) -> bool:
     parts = relative.parts
+    if relative.as_posix().casefold() == "docs/iterations.md":
+        return False
     if any(part.lower() in BLOCKED or part.lower().endswith(".egg-info") for part in parts):
         return False
     if any(".env" in part.lower() or SECRET_NAME.search(part) for part in parts):

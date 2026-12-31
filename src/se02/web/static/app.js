@@ -467,7 +467,6 @@ async function start() {
   try {
     app.config = await request("/api/config");
     $("connection").textContent = app.config.live_available ? "模型已配置" : "离线可用";
-    $("version-label").textContent = "FlowReview v" + app.config.version;
     $("max-repairs").value = app.config.max_repairs;
     const runs = await refreshHistory();
     if (runs.length && !app.generation && !app.busy) await readRun(runs[0].id);
