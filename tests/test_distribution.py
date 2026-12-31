@@ -32,6 +32,7 @@ class DistributionTests(unittest.TestCase):
             checkout = folder / "unpacked"
             with zipfile.ZipFile(releases[0]) as package:
                 self.assertIsNone(package.testzip())
+                self.assertIn("scripts/check_workbench.py", package.namelist())
                 manifest = json.loads(package.read("MANIFEST.json"))
                 self.assertEqual(set(package.namelist()), set(manifest["files"]) | {"MANIFEST.json"})
                 self.assertEqual(manifest["version"], __version__)
