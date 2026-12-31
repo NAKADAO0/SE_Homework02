@@ -1,18 +1,16 @@
 """Sequential orchestration with explicit persistence and bounded repair rounds."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from pathlib import Path
-from time import perf_counter
-from uuid import uuid4
 
 from se02.agents import Agent, AgentInput, CodingAgent, RepairAgent, ReviewAgent
 from se02.agents.base import validate_output
-from se02.domain import CodeArtifact, ExecutionEvent, Message, ReviewReport, RunState, Task, ValidationError
+from se02.domain import CodeArtifact, ReviewReport, Task, ValidationError
 from se02.providers import Provider
 from se02.providers.telemetry import attempt_scope
 from se02.storage import ArtifactStore
 from .checks import ReviewCheck, with_review_checks
+from .journal import RunJournal
 from .models import RunResult, WorkflowConfig
 
 
@@ -49,170 +47,66 @@ class Workflow:
             raise ValidationError("initial_code must be a version 1 CodeArtifact")
         # Creation errors propagate: no run exists in which to record a failure.
         store = ArtifactStore.create(self.root)
-        return _Execution(store, dict(self.agents), config, task, self.on_event).run(initial_code)
+        journal = RunJournal(store, self.on_event)
+        return _Execution(journal, dict(self.agents), config, task).run(initial_code)
 
 
 class _Execution:
-    def __init__(self, store: ArtifactStore, agents: Mapping[str, Agent],
-                 config: WorkflowConfig, task: Task, on_event=None):
-        self.on_event = on_event
-        self.store, self.agents, self.config = store, agents, config
+    def __init__(self, journal: RunJournal, agents: Mapping[str, Agent],
+                 config: WorkflowConfig, task: Task):
+        self.journal = journal
+        self.agents = agents
+        self.config = config
         self.task = task
-        self.task_ref = None
-        self.state = RunState(run_id=store.run_id)
-        self.artifacts = []
-        self.messages = []
-        self.final_code_ref = None
-        self.final_review_ref = None
-        self.node = "setup"
-        self.node_started = perf_counter()
 
-    def _save_state(self, candidate: RunState):
-        candidate = replace(candidate, artifact_refs=tuple(self.artifacts), message_refs=tuple(self.messages))
-        self.store.save_state(candidate)
-        # Keep the last known persisted state if the write raises.
-        self.state = candidate
-
-    def _message(self, sender: str, receiver: str, kind: str, ref: str):
-        message = Message(message_id=uuid4().hex, run_id=self.store.run_id, sender=sender,
-                          receiver=receiver, kind=kind, payload_ref=ref)
-        self.messages.append(self.store.append_message(message))
-
-    def _append_event(self, event):
-        self.store.append_event(event)
-        if self.on_event is not None:
-            self.on_event(event)
-
-    def _provider_event(self, event):
-        self._append_event(ExecutionEvent(run_id=self.store.run_id, node=self.node,
-            status=event.status, phase="provider", attempt=event.attempt,
-            elapsed_ms=event.elapsed_ms, detail=event.detail))
-
-    def _event(self, status: str, *, version=None, detail=None):
-        self._append_event(ExecutionEvent(
-            run_id=self.store.run_id, node=self.node, status=status,
-            artifact_version=version, elapsed_ms=(perf_counter() - self.node_started) * 1000,
-            detail=detail,
-        ))
-
-    def _node(self, node, role, context, save, *, repair_count=None):
-        self.node, self.node_started = node, perf_counter()
-        candidate = replace(self.state, current_node=node)
-        if repair_count is not None:
-            candidate = replace(candidate, repair_count=repair_count)
-        self._save_state(candidate)
-        self._event("running", version=context.code.version if context.code is not None else None)
-        with attempt_scope(self._provider_event):
+    def _invoke(self, role: str, context: AgentInput, *, repair_count: int | None = None):
+        version = context.code.version if context.code else None
+        self.journal.start(version, repair_count=repair_count)
+        with attempt_scope(self.journal.attempt):
             output = self.agents[role].run(context)
         validate_output(role, output, context)
-        ref, version = save(output)
-        detail = None
-        if role == "reviewer":
-            verdict_text = "审查通过" if output.verdict == "pass" else f"审查未通过（发现 {len(output.issues)} 项问题）"
-            detail = f"本次审查结论【{verdict_text}】：{output.summary}"
-        elif role == "fixer":
-            detail = f"已完成代码修复（生成版本 v{version}）：{output.code_artifact.explanation}"
-        elif role == "coder":
-            detail = f"已生成初始代码（版本 v{version}）：{output.explanation}"
-        self._event("completed", version=version, detail=detail)
-        self._save_state(self.state)
-        return output, ref
-
-    def _save_code(self, artifact):
-        ref = self.store.save_code(artifact)
-        self.artifacts.extend((ref, f"code/v{artifact.version}.json"))
-        self.final_code_ref = ref
-        return ref, artifact.version
-
-    def _save_review(self, report, artifact, index):
-        ref = self.store.save_review(report, artifact, review_index=index)
-        self.artifacts.append(ref)
-        self.final_review_ref = ref
-        return ref, artifact.version
-
-    def _save_fix(self, fixed, previous, report):
-        ref = self.store.save_fix(fixed, previous, report)
-        version = fixed.code_artifact.version
-        self.artifacts.extend((f"code/v{version}.py", f"code/v{version}.json", ref))
-        self.final_code_ref = f"code/v{version}.py"
-        self.final_review_ref = None  # A report for the old version is not the new version's review.
-        return ref, version
-
-    def _result(self, *, persistence_errors=()):
-        return RunResult(state=self.state, run_dir=str(self.store.run_dir),
-                         final_code_ref=self.final_code_ref, final_review_ref=self.final_review_ref,
-                         persistence_errors=tuple(persistence_errors))
-
-    def _finish(self, status):
-        self._save_state(self.state.transition(status, current_node=self.node))
-        return self._result()
-
-    def _failed(self, exc: Exception):
-        error = f"{type(exc).__name__}: {exc}"
-        persistence_errors = []
-        try:
-            self._event("failed", detail=error)
-        except Exception as log_error:
-            persistence_errors.append(f"failed event: {type(log_error).__name__}: {log_error}")
-        failed = self.state.transition("failed", current_node=self.node, error=error)
-        failed = replace(failed, artifact_refs=tuple(self.artifacts), message_refs=tuple(self.messages))
-        try:
-            self.store.save_state(failed)
-        except Exception as state_error:
-            persistence_errors.append(f"failed snapshot: {type(state_error).__name__}: {state_error}")
-        self.state = failed  # Return the failure even if disk persistence was impossible.
-        return self._result(persistence_errors=persistence_errors)
+        return output
 
     def _prepare(self, initial_code: CodeArtifact | None) -> tuple[CodeArtifact, str]:
-        """Persist v1 and identify its sender for subsequent messages."""
-        self.task_ref = self.store.save_task(self.task)
-        self.artifacts.append(self.task_ref)
-        self._save_state(self.state)
-        self.node = "upload" if initial_code is not None else "coder"
-        self._save_state(self.state.transition("running", current_node=self.node))
-        if initial_code is None:
-            self._message("user", "coder", "task", self.task_ref)
-            code, _ = self._node("coder", "coder", AgentInput(task=self.task), self._save_code)
-            return code, "coder"
+        journal = self.journal
+        journal.prepare(self.task)
+        if initial_code is not None:
+            journal.select("upload")
+            journal.start(initial_code.version)
+            journal.save_initial(initial_code)
+            journal.complete(1, "已保存上传的源码为初始版本（v1）")
+            return initial_code, "user"
 
-        self._event("running", version=1)
-        self._save_code(initial_code)
-        self._event("completed", version=1, detail="已保存上传的源码为初始版本（v1）")
-        self._save_state(self.state)
-        return initial_code, "user"
+        journal.select("coder")
+        journal.send("user", "coder", "task", journal.task_ref)
+        code = self._invoke("coder", AgentInput(task=self.task))
+        journal.save_initial(code)
+        journal.complete(code.version, f"已生成初始代码（版本 v{code.version}）：{code.explanation}")
+        return code, "coder"
 
     def _send_context(self, receiver: str, code_sender: str):
-        self._message("workflow", receiver, "task", self.task_ref)
-        self._message(code_sender, receiver, "code", self.final_code_ref)
+        self.journal.send("workflow", receiver, "task", self.journal.task_ref)
+        self.journal.send(code_sender, receiver, "code", self.journal.code_ref)
 
     def _review(self, code: CodeArtifact, sender: str, index: int) -> ReviewReport:
-        self.node = f"review_{index}"
+        self.journal.select(f"review_{index}")
         self._send_context("reviewer", sender)
-        report, report_ref = self._node(
-            self.node, "reviewer", AgentInput(task=self.task, code=code),
-            lambda output: self._save_review(output, code, index),
-        )
-        self._message("reviewer", "workflow", "review", report_ref)
+        report = self._invoke("reviewer", AgentInput(task=self.task, code=code))
+        self.journal.save_review(report, code, index)
+        verdict = "审查通过" if report.verdict == "pass" else f"审查未通过（发现 {len(report.issues)} 项问题）"
+        self.journal.complete(code.version, f"本次审查结论【{verdict}】：{report.summary}")
         return report
 
     def _repair(self, code: CodeArtifact, sender: str, report: ReviewReport, number: int) -> CodeArtifact:
-        self.node = f"repair_{number}"
+        self.journal.select(f"repair_{number}")
         self._send_context("fixer", sender)
-        self._message("reviewer", "fixer", "review", self.final_review_ref)
-        fixed, fix_ref = self._node(
-            self.node, "fixer", AgentInput(task=self.task, code=code, review=report),
-            lambda output: self._save_fix(output, code, report), repair_count=number,
-        )
-        self._message("fixer", "workflow", "fix", fix_ref)
-        return fixed.code_artifact
-
-    def _accept(self, code: CodeArtifact, index: int) -> RunResult:
-        if index < self.config.max_repairs:
-            self._append_event(ExecutionEvent(
-                run_id=self.store.run_id, node=f"repair_{index + 1}", status="skipped",
-                artifact_version=code.version, detail="本次审查已通过，无需继续修复",
-            ))
-        return self._finish("succeeded")
+        self.journal.send("reviewer", "fixer", "review", self.journal.review_ref)
+        context = AgentInput(task=self.task, code=code, review=report)
+        fixed = self._invoke("fixer", context, repair_count=number)
+        self.journal.save_fix(fixed, code, report)
+        output = fixed.code_artifact
+        self.journal.complete(output.version, f"已完成代码修复（生成版本 v{output.version}）：{output.explanation}")
+        return output
 
     def run(self, initial_code: CodeArtifact | None = None) -> RunResult:
         try:
@@ -220,11 +114,12 @@ class _Execution:
             for index in range(self.config.max_repairs + 1):
                 report = self._review(code, sender, index)
                 if report.verdict == "pass":
-                    return self._accept(code, index)
+                    if index < self.config.max_repairs:
+                        self.journal.skip(f"repair_{index + 1}", code.version, "本次审查已通过，无需继续修复")
+                    return self.journal.finish("succeeded")
                 if index == self.config.max_repairs:
-                    return self._finish("needs_attention")
+                    return self.journal.finish("needs_attention")
                 code = self._repair(code, sender, report, index + 1)
                 sender = "fixer"
         except Exception as exc:
-            # Record unexpected adapter/agent bugs as well; process interrupts still propagate.
-            return self._failed(exc)
+            return self.journal.fail(exc)
