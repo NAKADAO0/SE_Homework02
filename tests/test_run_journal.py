@@ -10,7 +10,7 @@ from unittest.mock import patch
 from se02.domain import CodeArtifact, RunState, StorageError, Task, ValidationError
 from se02.providers import MockProvider
 from se02.storage import ArtifactStore
-from se02.workflow import Workflow
+from se02.workflow import RunPlan, Workflow
 from se02.workflow.journal import RunJournal
 
 
@@ -109,7 +109,7 @@ class JournalTests(unittest.TestCase):
 
     def test_existing_unregistered_file_cannot_become_a_message(self):
         journal = RunJournal(ArtifactStore.create(self.root))
-        journal.prepare(TASK)
+        journal.prepare(TASK, RunPlan(entry="task", max_repairs=1))
         (journal.store.run_dir / "stray.txt").write_text("stray file", encoding="utf-8")
         with self.assertRaises(ValidationError):
             journal.send("workflow", "reviewer", "code", "stray.txt")

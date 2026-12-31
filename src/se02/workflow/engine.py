@@ -61,7 +61,7 @@ class Workflow:
         journal = RunJournal(ArtifactStore.create(self.root), self.on_event)
         runner = NodeRunner(task, dict(self.agents), journal)
         try:
-            journal.prepare(task)
+            journal.prepare(task, plan)
             code = runner.initial(initial_code)
             for step in plan.rounds():
                 report = runner.review(step, code)

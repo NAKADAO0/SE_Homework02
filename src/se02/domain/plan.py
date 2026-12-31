@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
-from .base import Contract
+from .base import Contract, identifier
 from .errors import ValidationError
 from .models import ReviewReport
 
@@ -49,3 +49,18 @@ class RunPlan(Contract):
                         can_repair=index < self.max_repairs)
             for index in range(self.max_repairs + 1)
         )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RunMetadata(Contract):
+    """The small, portable part of a run's configuration safe to show in history."""
+
+    run_id: str
+    workflow_version: str
+    plan: RunPlan
+
+    def validate(self):
+        identifier(self.run_id, "run_id")
+        parts = self.workflow_version.split(".")
+        if len(parts) != 3 or not all(p.isascii() and p.isdecimal() for p in parts):
+            raise ValidationError("workflow_version: expected major.minor.patch")

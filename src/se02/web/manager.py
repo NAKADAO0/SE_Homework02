@@ -14,6 +14,7 @@ from se02 import __version__
 from se02.cli import DEMO_TASK
 from se02.config import Settings
 from se02.domain import CodeArtifact, ExecutionEvent, ReviewReport, RunState, Task, ValidationError
+from se02.domain.plan import RunMetadata
 from se02.providers import HttpProvider, MockProvider
 from se02.workflow import Workflow, WorkflowConfig
 
@@ -241,7 +242,7 @@ class JobManager:
                 raise ApiError(404,'Run not found')
             job = deepcopy(self._jobs[identifier])
         snapshot = {k:job[k] for k in ('id','title','task','mode','scenario','status','created_at','repair_count','current_node','error','result')}
-        snapshot.update(events=[],versions=[],reviews=[],review=None,diff='')
+        snapshot.update(plan=None, workflow_version=None, events=[],versions=[],reviews=[],review=None,diff='')
         corrupt = False
         if job['core_run_id']:
             try:
@@ -285,11 +286,20 @@ class JobManager:
                         if state.run_id != job['core_run_id'] or (job['status']=='succeeded' and state.status!='succeeded'):
                             raise ValueError('state from wrong run')
                         # Validate refs without ever opening caller-controlled paths.
-                        allowed = re.compile(r'(task\.json|code/v[1-3]\.(py|json)|reviews/review_[0-2]\.json|fixes/fix_v[23]\.json|messages/[a-f0-9]{32}\.json)\Z')
+                        allowed = re.compile(r'(task\.json|run\.json|code/v[1-3]\.(py|json)|reviews/review_[0-2]\.json|fixes/fix_v[23]\.json|messages/[a-f0-9]{32}\.json)\Z')
                         if any(not allowed.fullmatch(ref) for ref in state.artifact_refs+state.message_refs):
                             raise ValueError('invalid state refs')
                         if any(not self._artifact(job,ref).is_file() for ref in state.artifact_refs+state.message_refs):
                             raise ValueError('missing referenced artifact')
+                        if "run.json" in state.artifact_refs:
+                            metadata = RunMetadata.from_dict(self._read_json(self._artifact(job, "run.json")))
+                            plan = metadata.plan
+                            entry = "upload" if "uploaded_source" in job else "task"
+                            if (metadata.run_id != state.run_id or plan.entry != entry
+                                    or plan.max_repairs != job["max_repairs"]
+                                    or state.repair_count > plan.max_repairs):
+                                raise ValueError("stored plan does not match this run")
+                            snapshot.update(plan=plan.to_dict(), workflow_version=metadata.workflow_version)
                     elif job['status']=='succeeded':
                         raise ValueError('missing success state')
             except (OSError, ValueError, ValidationError, ApiError, TypeError):

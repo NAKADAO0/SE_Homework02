@@ -10,6 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, OpenerDirector, Request, build_opener
 
+from se02 import __version__
 from se02.domain import ProviderError, ValidationError
 from .base import ProviderRequest
 from .telemetry import ProviderAttempt, emit_attempt
@@ -117,7 +118,7 @@ class HttpProvider:
     def _perform(self, payload: bytes) -> str:
         request = Request(self.base_url + "/chat/completions", data=payload, method="POST",
                           headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json",
-                                   "Accept": "application/json", "User-Agent": "SE02-Workflow/0.2"})
+                                   "Accept": "application/json", "User-Agent": f"SE02-Workflow/{__version__}"})
         try:
             with self._opener.open(request, timeout=self.timeout) as response:
                 raw = response.read(MAX_RESPONSE_BYTES + 1)

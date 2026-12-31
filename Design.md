@@ -1,6 +1,6 @@
 # 架构与接口设计
 
-当前软件版本为 0.4.0。接口见 [基础模块](docs/MODULE_GUIDE.md)、[编排](docs/WORKFLOW_GUIDE.md)、[CLI](docs/CLI_GUIDE.md) 及 [HTTP](docs/HTTP_PROVIDER.md)。[迭代记录](docs/ITERATIONS.md) 列出各阶段提交与验收范围。
+当前软件版本为 0.5.0。接口见 [基础模块](docs/MODULE_GUIDE.md)、[编排](docs/WORKFLOW_GUIDE.md)、[CLI](docs/CLI_GUIDE.md) 及 [HTTP](docs/HTTP_PROVIDER.md)。[迭代记录](docs/ITERATIONS.md) 列出各阶段提交与验收范围。
 
 ## 1. 分层架构
 

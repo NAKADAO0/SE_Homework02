@@ -5,6 +5,8 @@ from dataclasses import replace
 from time import perf_counter
 from uuid import uuid4
 
+from se02 import __version__
+from se02.domain.plan import RunMetadata, RunPlan
 from se02.domain import (CodeArtifact, ExecutionEvent, FixResult, Message, ReviewReport,
                          RunState, Task, ValidationError)
 from se02.providers.telemetry import ProviderAttempt
@@ -35,9 +37,11 @@ class RunJournal:
         self.store.save_state(candidate)
         self.state = candidate
 
-    def prepare(self, task: Task) -> None:
+    def prepare(self, task: Task, plan: RunPlan) -> None:
         self.task_ref = self.store.save_task(task)
         self._artifacts.append(self.task_ref)
+        metadata = RunMetadata(run_id=self.store.run_id, workflow_version=__version__, plan=plan)
+        self._artifacts.append(self.store.save_run_metadata(metadata))
         self._save(self.state)
 
     def select(self, node: str) -> None:

@@ -1,3 +1,3 @@
-"""SE_02 workflow building blocks."""
+"""Three-agent coding, review and repair workflow."""
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"

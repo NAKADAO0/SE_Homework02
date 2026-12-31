@@ -2,7 +2,7 @@
 
 编码 Agent 生成第一个 Python 版本，审查 Agent 决定是否退回，修复 Agent 根据问题清单产生下一版。每一次复审都绑定对应的代码版本。也可以直接上传自己的文件，保留原始代码，从审查开始。
 
-[查看 0.4.0 的迭代与验证记录](docs/ITERATIONS.md) · [架构和数据契约](Design.md) · [使用文档](docs/CLI_GUIDE.md)
+[查看 0.5.0 的迭代与验证记录](docs/ITERATIONS.md) · [架构和数据契约](Design.md) · [使用文档](docs/CLI_GUIDE.md)
 
 ## 三分钟复现
 
@@ -42,7 +42,7 @@ flowchart TD
     B -->|无| N[needs_attention]
 ```
 
-每次运行都会打印独立的运行目录。查看 `state.json` 确认终态，沿 `messages.jsonl` 中的 `payload_ref` 找到对应版本。比较 `code/v1.py` 和 `code/v2.py`，再看 `reviews/review_0.json`、`fixes/fix_v2.json` 和 `reviews/review_1.json`。节点与模型尝试在 `events.jsonl` 中分开记录。运行失败会保留已完成的产物。
+每次运行都会打印独立的运行目录。先读 `run.json` 核对软件版本、输入方式和允许的修复次数，再读 `state.json` 确认终态，沿 `messages.jsonl` 中的 `payload_ref` 找到对应版本。比较 `code/v1.py` 和 `code/v2.py`，再看 `reviews/review_0.json`、`fixes/fix_v2.json` 和 `reviews/review_1.json`。节点与模型尝试在 `events.jsonl` 中分开记录。运行失败会保留已完成的产物。
 
 ## 审查自己的代码
 
