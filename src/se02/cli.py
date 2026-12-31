@@ -40,6 +40,8 @@ def parser() -> CliParser:
             sub.add_argument('--check-syntax', action='store_true',
                              help='check Python syntax before each review without executing the source')
         sub.add_argument("--acceptance", type=Path, help="independent data-only JSON function tests")
+        sub.add_argument("--parallel-agent", action="append", metavar="ROLE",
+                         help="add signature or complexity to each review, repeat once per role")
         sub.add_argument("--graph", type=Path, help="validated JSON exported from the workflow designer")
         sub.add_argument('--with-analyst', action='store_true',
                          help='derive acceptance cases before coding and trace them in every review')
@@ -111,14 +113,21 @@ def _print_json(value, safe) -> None:
 
 def _show_result(result: RunResult, args, safe) -> int:
     """Keep JSON, exit status, and persistence diagnostics common to all commands."""
-    check = None
-    if "acceptance.json" in result.state.artifact_refs and result.state.status != "failed":
+    check = panel = None
+    if result.state.status != "failed" and any(
+            ref.startswith(("checks/", "parallel/")) for ref in result.state.artifact_refs):
         from se02.inspection import inspect_run
-        from se02.inspection.summary import behavior
+        from se02.inspection.summary import behavior, parallel
 
-        check = behavior(inspect_run(result.run_dir), -1)
+        record = inspect_run(result.run_dir)
+        if record.evidence:
+            check = behavior(record, -1)
+        if record.panels:
+            panel = parallel(record, -1)
     if args.json:
         data = result.to_dict()
+        if panel:
+            data["parallel"] = panel
         if check:
             data["behavior"] = check
         _print_json(data, safe)
@@ -135,6 +144,8 @@ def _show_result(result: RunResult, args, safe) -> int:
             if reference:
                 path = directory / reference
                 print(safe(f'{label}: {path}\n{path.read_text(encoding="utf-8")}'))
+    if panel:
+        print(safe("并行核对 · " + " / ".join(b["label"] for b in panel["branches"])))
     if check:
         print(f'独立功能验收 {check["status"]} · {check["passed"]}/{check["total"]}')
     elif args.command != "acm-review":
@@ -231,11 +242,13 @@ def _run(args, safe) -> int:
             print(safe(f'[{event.phase}] {event.node} {event.status} attempt={event.attempt}'), file=sys.stderr)
 
     checks = (check_python_syntax,) if args.command == 'run' and args.check_syntax else ()
-    plan = WorkflowConfig(max_repairs=config.max_repairs, with_analyst=args.with_analyst)
+    selected = tuple(args.parallel_agent or ())
+    plan = WorkflowConfig(max_repairs=config.max_repairs, with_analyst=args.with_analyst, parallel_agents=selected)
     if args.graph:
         plan = WorkflowConfig.from_graph(_load_graph(args.graph))
         if ((args.max_repairs is not None and args.max_repairs != plan.max_repairs)
-                or (args.with_analyst and not plan.with_analyst)):
+                or (args.with_analyst and not plan.with_analyst)
+                or (selected and selected != plan.parallel_agents)):
             raise ValidationError("Command-line settings disagree with the diagram")
     change = None
     if args.command == "run" and args.change:

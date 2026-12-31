@@ -118,6 +118,8 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
                     return
                 if path == '/api/config':
                     self._json(200,manager.config())
+                elif path == '/api/agents':
+                    self._json(200, manager.catalog())
                 elif path == '/api/runs':
                     self._json(200,manager.runs())
                 elif path.startswith('/api/comparisons/'):

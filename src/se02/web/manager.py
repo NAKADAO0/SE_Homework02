@@ -10,6 +10,7 @@ from threading import RLock
 from uuid import uuid4
 
 from se02 import __version__
+from se02.agents import ReviewRegistry
 from se02.application import DEMO_TASK, build_http_provider, check_input, parse_acceptance
 from se02.comparison import LIMITS, comparison_report, run_parallel
 from se02.config import Settings
@@ -56,7 +57,8 @@ class ApiError(Exception):
         self.status = status
 
 class JobManager:
-    def __init__(self, *, root='runs/web', settings=None, provider_factory=None):
+    def __init__(self, *, root='runs/web', settings=None, provider_factory=None, registry=None):
+        self.registry = registry if registry is not None else ReviewRegistry()
         self.root = Path(root).resolve()
         self.settings = settings or Settings()
         self._secret = self.settings.api_key
@@ -93,6 +95,9 @@ class JobManager:
             return {k:self.safe(v) for k,v in value.items()}
         return value
 
+    def catalog(self):
+        return self.safe({"agents": [spec.to_dict() for spec in self.registry.specs]})
+
     def config(self):
         return self.safe({'model':self.settings.model, 'live_available': self._provider is not None or self._factory is not None,
             'max_repairs': self.settings.max_repairs, 'version': __version__})
@@ -118,7 +123,7 @@ class JobManager:
                 if not isinstance(job, dict) or type(job.get("with_analyst", False)) is not bool:
                     continue
                 names = set(job) - {"with_analyst", "recovery", "comparison", "graph", "change_request",
-                                    "acceptance", "acceptance_engine"}
+                                    "acceptance", "acceptance_engine", "review_specs"}
                 if "comparison" in job and (
                     not isinstance(job["comparison"], str) or not ID.fullmatch(job["comparison"])
                     or job.get("mode") != "mock" or job.get("task") != DEMO_TASK or "with_analyst" not in job
@@ -180,6 +185,8 @@ class JobManager:
             record, _ = load_recovery(folder, credential=self._secret, expected_task=original_task)
             plan = job_plan(job, self._secret)
             update = original_task.amended(job["change_request"]) if plan.amended else None
+            if self.registry.select(tuple(s.role for s in plan.parallel_agents)) != plan.parallel_agents:
+                raise ValidationError("Checkpoint requires the original registered reviewers")
             if (plan != record.metadata.plan or record.updated_task != update
                     or (plan.entry == "upload" and record.versions[0].source != job["uploaded_source"])):
                 raise ValidationError("checkpoint differs from this job")
@@ -202,10 +209,9 @@ class JobManager:
         previous["recovery"] = origin
         return self._enqueue(previous)
 
-    @staticmethod
-    def preview(body):
+    def preview(self, body):
         try:
-            return compile_preview(body)
+            return compile_preview(body, self.registry)
         except (ValidationError, TypeError, RecursionError) as error:
             message = str(error) if isinstance(error, ValidationError) else "无效的流程图。"
             raise ApiError(400, message) from None
@@ -227,7 +233,7 @@ class JobManager:
             raise ApiError(400,'Unknown request fields or invalid JSON object')
         if "graph" in body:
             try:
-                body = normalize_graph(body)
+                body = normalize_graph(body, self.registry)
             except ValidationError as error:
                 raise ApiError(400, str(error)) from None
         with_analyst = body.get("with_analyst", False)
@@ -276,7 +282,7 @@ class JobManager:
             job["with_analyst"] = True
         if uploaded:
             job.update(title=filename, filename=filename, uploaded_source=source)
-        for key in ("graph", "change_request", "acceptance"):
+        for key in ("graph", "change_request", "acceptance", "review_specs"):
             if key in body:
                 job[key] = body[key]
         if "acceptance" in job:
@@ -372,6 +378,7 @@ class JobManager:
                     self._save(job)
             plan = job_plan(job, self._secret)
             workflow = Workflow(provider, root=self._directory("artifacts", identifier), on_event=event_callback,
+                                registry=self.registry,
                                 decide=lambda report, code: self.decisions.wait(identifier, report, code))
             if "recovery" in job:
                 origin = job["recovery"]
@@ -387,7 +394,8 @@ class JobManager:
                                         source=job["uploaded_source"], explanation="Original uploaded Python source")
                 result = workflow.run(
                     Task(task_id=job.get("comparison", identifier), description=job["task"]),
-                    WorkflowConfig(max_repairs=plan.max_repairs, with_analyst=plan.with_analyst, graph=plan.graph),
+                    WorkflowConfig(max_repairs=plan.max_repairs, with_analyst=plan.with_analyst, graph=plan.graph,
+                                   parallel_agents=tuple(s.role for s in plan.parallel_agents)),
                     initial_code=code, change_request=job.get("change_request"),
                     acceptance=parse_acceptance(job["acceptance"], self._secret) if "acceptance" in job else None,
                 )
@@ -442,7 +450,7 @@ class JobManager:
         snapshot.update(with_analyst=job.get("with_analyst", False), criteria=None,
                         plan=None, workflow_version=None, filename=job.get("filename"),
                         inspection=None, events=[], versions=[], reviews=[], review=None,
-                        messages=[], fixes=[], diff="", behavior=[], has_acceptance="acceptance" in job)
+                        messages=[], fixes=[], diff="", behavior=[], panels=[], has_acceptance="acceptance" in job)
         if "comparison" in job:
             snapshot["comparison"] = job["comparison"]
         for key in ("graph", "change_request", "acceptance"):
