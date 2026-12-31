@@ -73,6 +73,11 @@
             <span>需求分析 Agent</span>
           </label>
           <span id="analyst-hint">先确定验收用例，逐轮对照源码。</span>
+          <button type="button" class="light" id="compare-budgets" disabled
+                  title="用同一题面并行运行 0、1、2 次修复上限，不调用在线模型">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 12h16M4 19h16M9 2v6m6 1v6M7 16v6"/></svg>
+            并行对比修复上限
+          </button>
           <div id="requirements-field" hidden>
             <label for="task-requirement">预期功能与边界条件</label>
             <textarea id="task-requirement" rows="2" maxlength="10000"
@@ -82,6 +87,14 @@
       </form>
       <div class="note"><span id="mode-note"></span><span class="keys">Ctrl + Enter</span></div>
       <p role="alert" id="error" hidden></p>
+    </section>
+    <section id="comparison" class="card" hidden aria-labelledby="comparison-title">
+      <div class="row trial-heading">
+        <h2 id="comparison-title">修复上限对照</h2>
+        <p id="comparison-summary" role="status"></p>
+        <span>选择一组查看下方的运行详情</span>
+      </div>
+      <div id="branches"></div>
     </section>
     <section aria-labelledby="run-title" id="workspace">
       <div class="row run-heading">

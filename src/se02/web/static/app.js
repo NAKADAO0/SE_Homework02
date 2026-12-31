@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const app = {
   config: null, mode: "demo", run: null, busy: false, tab: "reviews",
-  view: "code", version: 0, generation: 0, history: [],
+  view: "code", version: 0, generation: 0, history: [], comparison: null,
 };
 const statuses = {
   pending: "等待执行", running: "执行中", succeeded: "审查通过",
@@ -92,6 +92,8 @@ function updateControls() {
   $("send-task").disabled = app.busy || !app.config || missingTask || (!demo && (!live || !valid));
   $("run-label").textContent = app.busy ? "运行中…" : demo ? "运行示例" : "上传并审查";
   $("open-history").disabled = app.busy;
+  $("compare-budgets").hidden = !demo;
+  $("compare-budgets").disabled = app.busy || !app.config || !demo;
   const canResume = Boolean(app.run?.can_resume);
   $("recovery").hidden = !canResume;
   $("resume-run").hidden = !canResume;
@@ -402,6 +404,7 @@ function render() {
   }
   $("run-info").textContent = parts.join("　·　");
   updateControls();
+  renderComparison();
   renderSteps();
   renderCode();
   renderDetail();
@@ -410,7 +413,7 @@ function render() {
 function reset(mode) {
   if (app.busy) return;
   app.generation++;
-  Object.assign(app, { run: null, mode, version: 0, tab: "reviews", view: "code" });
+  Object.assign(app, { run: null, comparison:null, mode, version: 0, tab: "reviews", view: "code" });
   showError();
   render();
 }
@@ -423,7 +426,9 @@ async function refreshHistory() {
   if (!runs.length) $("history-list").append(el("p", "", "还没有运行记录。"));
   for (const run of runs) {
     const button = el("button");
-    const title = run.filename || (run.mode === "mock" ? "求和示例 · " + scenarios[run.scenario] : run.title);
+    const title = run.comparison
+      ? scenarios[run.scenario] + " · 上限 " + run.max_repairs + " 次 · 对照 " + run.comparison.slice(0, 5)
+      : run.filename || (run.mode === "mock" ? "求和示例 · " + scenarios[run.scenario] : run.title);
     const date = new Date(run.created_at).toLocaleString("zh-CN", { hour12:false });
     button.append(el("span", "", title), el("small", "", date + " · " + run.id.slice(0, 7)),
       el("span", "tag " + ({succeeded:"pass",failed:"fail"}[run.status] || ""), statuses[run.status]));
@@ -436,11 +441,78 @@ async function refreshHistory() {
   return runs;
 }
 
-async function readRun(id) {
+function renderComparison() {
+  const panel = $("comparison");
+  const report = app.comparison;
+  panel.hidden = !report;
+  if (!report) return;
+
+  const running = report.branches.some(pending);
+  const minimum = report.minimum_passing_budget;
+  let summary = "三个上限均未通过审查，需要人工处理。";
+  if (running) summary = "三条离线流程正在并行运行…";
+  else if (!report.comparable) summary = "存在失败、缺失或不一致的结果，本次不作推荐。";
+  else if (minimum !== null) summary = "本例通过审查的最小修复上限为 " + minimum + " 次。";
+  $("comparison-summary").textContent = summary;
+  $("branches").replaceChildren();
+  for (const row of report.branches) {
+    const button = el("button", "trial");
+    button.type = "button";
+    button.disabled = app.busy;
+    button.dataset.limit = row.max_repairs;
+    button.setAttribute("aria-pressed", String(app.run?.id === row.id));
+    const badge = {succeeded:"pass", failed:"fail", needs_attention:"manual"}[row.status] || "";
+    const status = el("span", "tag " + badge, statuses[row.status]);
+    const heading = el("span", "row");
+    heading.append(el("strong", "", "上限 " + row.max_repairs + " 次"), status);
+    const detail = row.messages === null
+      ? (pending(row) ? "正在生成记录…" : "无可核验的完整记录")
+      : "实际修复 " + row.repair_count + " 次 · " + row.versions + " 版代码 · " + row.messages + " 条消息";
+    button.append(heading, el("small", "", detail));
+    button.onclick = () => readRun(row.id);
+    $("branches").append(button);
+  }
+}
+
+async function loadComparison(group, generation) {
+  while (generation === app.generation) {
+    const report = await request("/api/comparisons/" + group);
+    if (generation !== app.generation) return;
+    app.comparison = report;
+    renderComparison();
+    if (!report.branches.some(pending)) return report;
+    await new Promise(resolve => setTimeout(resolve, 450));
+  }
+}
+
+async function compareBudgets() {
+  if (app.busy || app.mode !== "demo") return;
   const generation = ++app.generation;
-  Object.assign(app, { busy:true, version:0, run:null, tab:"reviews", view:"code" });
+  Object.assign(app, {busy:true, run:null, comparison:null, version:0});
+  showError();
+  render();
+  try {
+    const group = await request("/api/runs", {compare:true, scenario:$("scenario").value,
+      with_analyst:$("with-analyst").checked});
+    const report = await loadComparison(group.comparison, generation);
+    if (!report) return;
+    const preferred = report.minimum_passing_budget ?? 2;
+    await readRun(report.branches.find(row => row.max_repairs === preferred).id, report);
+  } catch (error) {
+    app.busy = false;
+    render();
+    showError("无法完成对照，请在运行记录中查看各任务。 " + error.message);
+  }
+}
+
+async function readRun(id, comparison = null) {
+  const generation = ++app.generation;
+  const sameGroup = app.comparison?.branches.some(branch => branch.id === id);
+  Object.assign(app, { busy:true, version:0, run:null, tab:"reviews", view:"code",
+    comparison: comparison || (sameGroup ? app.comparison : null) });
   showError();
   updateControls();
+  renderComparison();
   try {
     do {
       const run = await request("/api/runs/" + id);
@@ -459,6 +531,14 @@ async function readRun(id) {
       if (!pending(run)) break;
       await new Promise(resolve => setTimeout(resolve, 450));
     } while (generation === app.generation);
+    if (app.run?.comparison && !comparison) {
+      try {
+        await loadComparison(app.run.comparison, generation);
+      } catch {
+        app.comparison = null;
+        showError("对照组不完整，当前记录仍可单独查看。");
+      }
+    }
     await refreshHistory();
   } catch (error) {
     showError("读取记录失败。请在运行记录中重试。 " + error.message);
@@ -509,6 +589,7 @@ $("composer").addEventListener("submit", event => {
   submitRun();
 });
 $("resume-run").onclick = () => submitRun(true);
+$("compare-budgets").onclick = compareBudgets;
 
 $("use-demo").onclick = () => reset("demo");
 $("use-file").onclick = () => reset("file");

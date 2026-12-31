@@ -156,6 +156,41 @@ def check_recovery(page):
     page.locator("#close-history").click()
 
 
+def check_comparisons(page):
+    page.set_viewport_size({"width": 1360, "height": 920})
+    page.locator("#use-demo").click()
+    page.locator("#scenario").select_option("repair_pass")
+    page.locator("#with-analyst").check()
+    compare = page.locator("#compare-budgets")
+    compare.click(timeout=4000)
+    expect(page.locator("#comparison-summary")).to_contain_text("最小修复上限为 1 次")
+    expect(compare).to_be_enabled()
+    expect(page.locator("#comparison [data-limit]")).to_have_count(3)
+    expect(page.locator('[data-limit="0"]')).to_contain_text("待人工处理")
+    expect(page.locator('[data-limit="1"]')).to_have_attribute("aria-pressed", "true")
+    expect(page.locator('[data-limit="2"]')).to_contain_text("16 条消息")
+    page.locator('[data-limit="0"]').click()
+    expect(page.locator("#status")).to_have_text("待人工处理")
+    expect(page.locator("#download")).to_be_disabled()
+    expect(page.locator("#message-count")).to_have_text("7")
+    page.locator('[data-limit="2"]').click()
+    expect(page.locator("#status")).to_have_text("审查通过")
+    expect(page.locator("#download")).to_be_enabled()
+    expect(page.locator(".case-card")).to_have_count(3)
+    page.reload()
+    expect(page.locator("#comparison-summary")).to_contain_text("最小修复上限为 1 次")
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.locator("#scenario").select_option("repair_failure")
+    expect(page.locator("#comparison")).to_be_hidden()
+    compare.click()
+    expect(page.locator("#comparison-summary")).to_contain_text("不作推荐")
+    expect(page.locator("#resume-run")).to_be_enabled()
+    page.locator("#use-file").click()
+    expect(page.locator("#comparison")).to_be_hidden()
+    expect(compare).to_be_hidden()
+
+
 def run(browser, upload):
     errors = []
     with tempfile.TemporaryDirectory() as work, local_server(work, upload=upload) as url:
@@ -174,6 +209,7 @@ def run(browser, upload):
             check_analyst(page, upload=upload)
             if not upload:
                 check_recovery(page)
+                check_comparisons(page)
             assert not errors, errors
         finally:
             page.close()
