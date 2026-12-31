@@ -36,6 +36,12 @@ python -m se02 demo --scenario repair_pass --graph examples/flows/change.json
 
 `demo` 与 `run` 接受 `--graph`，图中的修复额度及角色顺序生效。请勿同时指定冲突的 `--max-repairs` 或 `--with-analyst`。上传流程需要配套的 `--source`，编写初稿的流程不接受上传。命令行遇到每轮人工确认直接转人工。`run --change` 指定补充要求文件，限先编码再分析的计划。完整的在线命令与对照测试见[编排指南](DESIGNER.md)。
 
+## 先核对文件或并行审查
+
+`python -m se02 check --source draft.py --acceptance examples/acceptance/sum.json` 在本机逐例检查给定函数，不访问模型或写入任务目录。`python -m se02 check --help` 可查看语法提示。
+
+`run` 和 `demo` 可重复指定 `--parallel-agent signature --parallel-agent complexity`，分别启用接口核对与复杂度分析。选项必须与导入图中的角色及顺序一致。`inspect` 的每个版本包含各分支耗时、问题数、证据行和汇总结论。未启用附加角色和独立用例时保持单路审查。
+
 ## 并行比较离线结果
 
 ```powershell

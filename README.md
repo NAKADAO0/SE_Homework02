@@ -2,6 +2,8 @@
 
 输入函数需求或上传 Python 文件，沿着工作流查看初稿、问题、修复和复审。默认由编码、审查和修复三个 Agent 协作。加入需求分析 Agent 后，可以先明确验收标准，也可以先写初稿再引入需求变更。拖拽连线决定执行顺序，审查结果决定是否继续修复。
 
+**修改已有代码**时，选择“上传代码”，保留原稿作为 v1。勾选需求分析后可填写修改目标与边界条件。将修复上限设为 1 或 2，工作流会按审查结论修改、复审。可查看逐行差异，下载通过的终稿。
+
 [独立功能验收](docs/BEHAVIOR.md) · [拖拽编排与分支决策](docs/DESIGNER.md) · [架构和数据契约](Design.md) · [使用文档](docs/CLI_GUIDE.md) · [验收用例](docs/ACCEPTANCE.md)
 
 ## 三分钟复现
@@ -33,6 +35,18 @@ python -m se02 inspect $run.run_dir --show-cases
 ```
 
 这份文件有 6 个用例。初稿的空列表结果为 `null`，只通过 5 项。修复稿返回 `0`，6 项均通过。指定独立用例后，原审查和本机验收都通过才可交付。未指定时显示“功能未验证”。本机只对受支持的单个纯函数做受限求值，不会导入提交的模块。支持范围与更多样例见[功能验收说明](docs/BEHAVIOR.md)。
+
+## 同一版代码的并行审查
+
+在画布上将“接口核对”和“复杂度分析”拖到审查节点，也可点击启用。每次审查时，主审、可选的本机用例和这些角色读取同一版源码。接口核对会阻止遗漏公开函数、意外修改调用签名的版本通过。复杂度分析给出循环与分支位置，供人工查看。两个内置核对角色均在本机运行。
+
+```powershell
+$run = python -m se02 demo --scenario repair_pass --with-analyst --parallel-agent signature --parallel-agent complexity --acceptance examples/acceptance/sum.json --quiet --json | ConvertFrom-Json
+python -m se02 inspect $run.run_dir
+python examples/parallel_review.py
+```
+
+“并行核对”页签按版本展示各路耗时、结论和可定位的源码行。第三条命令通过[注册示例](examples/parallel_review.py)新增一个检查可变默认参数的角色。[扩展说明](docs/WORKFLOW_GUIDE.md)介绍如何接入工作流和本机网页。
 
 ## 动手编排一条工作流
 
@@ -107,14 +121,17 @@ flowchart TD
     I -->|是| V
     V --> L{本地规则是否发现问题}
     L -->|未启用或无问题| R[审查 Agent]
-    L -->|有问题| F[记录失败报告]
-    R --> D{审查与已配置的功能验收}
-    D -->|退回| F
+    L -->|有问题| D{汇总本轮结果}
+    R --> D
+    V --> E[可选的本机用例]
+    V --> H[可选的并行核对角色]
+    E --> D
+    H --> D
+    D -->|退回| B{剩余额度和分流条件允许修复}
     D -->|均通过| S[succeeded]
-    F --> B{还有修复次数}
-    B -->|有| X[修复 Agent]
+    B -->|是| X[修复 Agent]
     X --> V
-    B -->|无| N[needs_attention]
+    B -->|否| N[needs_attention]
 ```
 
 成功运行独立保存在各自的目录中。先读 `run.json` 核对软件版本、输入方式和允许的修复次数，再读 `state.json` 确认终态，沿 `messages.jsonl` 中的 `payload_ref` 找到对应版本。比较 `code/v1.py` 和 `code/v2.py`，再看 `reviews/review_0.json`、`fixes/fix_v2.json` 和 `reviews/review_1.json`。节点与模型尝试在 `events.jsonl` 中分开记录。使用编排图时还会记录每轮的分流目标和理由。运行失败会保留已完成的产物。

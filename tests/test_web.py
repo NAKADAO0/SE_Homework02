@@ -132,6 +132,14 @@ class WebSecurityTests(WebTests):
         self.assertEqual(status,200)
         self.assertNotIn(b'secret-value',data)
         self.assertEqual(set(json.loads(data)),{'model','live_available','max_repairs','version'})
+    def test_catalog_lists_only_public_review_descriptors(self):
+        status, data = self.request("GET", "/api/agents")
+        self.assertEqual(status, 200)
+        items = json.loads(data)["agents"]
+        self.assertEqual([row["role"] for row in items], ["signature", "complexity"])
+        for row in items:
+            self.assertEqual(set(row), {"role", "label", "description", "revision", "input_port", "output_port"})
+
     def test_csrf_headers_content_and_limit(self):
         self.assertEqual(self.request('POST','/api/runs',{}, {'X-SE02-Request':'0'})[0],403)
         self.assertEqual(self.request('POST','/api/runs',{}, {'Content-Type':'text/plain'})[0],415)

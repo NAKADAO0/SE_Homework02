@@ -34,6 +34,28 @@ print(result.state.status, result.final_code_ref)
 
 自定义检查接收 `Task` 和只读 `CodeArtifact`，返回一条 `ReviewIssue` 或 `None`。工作流依次调用注册规则，命中首条问题就生成失败报告。只有全部规则放行才会调用审查角色。语法检查只编译源码，不执行字节码。
 
+## 如何添加一个核对角色
+
+运行 `python examples/parallel_review.py`。完整[示例](../examples/parallel_review.py)定义了默认参数检查，声明 `AgentSpec` 中的标识、显示名、说明和修订号。`run(ctx)` 调用 `ctx.result(...)` 构造 `Findings`，可附带本版源码的非空行与结构化问题。该角色通过 `code` 输入端口和 `findings` 输出端口并入每一轮审查，不改变主流程中各角色的职责。
+
+```python
+from se02.agents import ReviewRegistry
+from se02.domain.graph import template
+from se02.providers import MockProvider
+from se02.web.manager import JobManager
+from se02.workflow import Workflow, WorkflowConfig
+
+# DefaultsAgent 的定义见 examples/parallel_review.py
+registry = ReviewRegistry({"defaults": DefaultsAgent()})
+workflow = Workflow(MockProvider("repair_pass"), registry=registry)
+plan = WorkflowConfig.from_graph(template(parallel_agents=("defaults", "signature")))
+manager = JobManager(registry=registry)
+```
+
+把 `plan` 传给 `workflow.run(task, plan)`。网页应用将 `manager` 交给 `se02.web.server.make_server(manager=manager)` 后，画布可通过目录接口发现新角色。结束服务时调用 `manager.close()`。也可在程序中用 `Workflow(provider, agents={"defaults": DefaultsAgent()})` 注册，仅在选中后运行。注册表由可信的宿主程序构造，浏览器和流程图只能选择本机已注册的标识。
+
+扩展在同一进程运行，请仅注册自己信任、能及时返回的实现。输入对象为不可变记录，没有提供凭据、独立用例或文件操作接口。进程本身不隔离插件权限。若多个任务共用注册表，扩展应保持无状态或自行同步。修改角色行为时更新 `revision`，避免旧任务使用不同的实现继续运行。
+
 ## 角色如何替换
 
 通过 `Workflow(provider, agents={"reviewer": my_agent})` 注入角色。角色实现 `run(AgentInput)` 并暴露相匹配的 `role`。返回契约由 [validate_output](../src/se02/agents/base.py) 检查。
