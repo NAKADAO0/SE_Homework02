@@ -114,7 +114,7 @@ function updateControls() {
   $("mode-note").textContent = demo
     ? "使用固定响应运行工作流，无需密钥。"
     : live
-      ? "运行时将"+(fileMode?"源码与要求":"需求与生成的代码")+"发送给 "+app.config.model+
+      ? "运行时将"+(fileMode?"源码与要求":"需求与生成的代码")+"发送给 "+(app.config.model || "已配置模型")+
         "，最多 "+calls+" 次角色调用，网络重试另计，可能产生费用。"
       : "在线任务需要服务端配置模型和 SE02_API_KEY。可先切回离线示例。";
   for (const id of ["scenario","source-file","use-demo","use-file","use-task","task-requirement",
