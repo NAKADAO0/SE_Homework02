@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
+import time
 from urllib.parse import urlsplit
 from se02 import __version__
 from .manager import ApiError, ID, JobManager
@@ -53,7 +54,30 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
             if parsed.scheme or parsed.netloc or parsed.query or parsed.fragment:
                 raise ApiError(404,'Not found')
             return parsed.path
+        def _drain_rejected_post(self):
+            # Closing a socket with an unread request body can reset the connection
+            # before a Windows client can receive the 4xx response. Bound both costs.
+            lengths = self.headers.get_all("Content-Length", [])
+            if (len(lengths) != 1 or self.headers.get("Transfer-Encoding")
+                    or not re.fullmatch(r"[0-9]{1,9}", lengths[0])):
+                return
+            remaining = min(int(lengths[0]), MAX_BODY * 2)
+            deadline = time.monotonic() + 0.25
+            try:
+                while remaining:
+                    timeout = deadline - time.monotonic()
+                    if timeout <= 0:
+                        break
+                    self.connection.settimeout(timeout)
+                    chunk = self.rfile.read1(min(remaining, 65536))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            except OSError:
+                pass  # The response was already sent and the connection is closing.
+
         def _dispatch(self, method):
+            body_read = False
             try:
                 host = self._host()
                 path = self._path()
@@ -73,6 +97,7 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
                         raise ApiError(413,'Request body exceeds 256 KiB')
                     self.connection.settimeout(5)
                     raw = self.rfile.read(length)
+                    body_read = True
                     if len(raw)!=length:
                         raise ApiError(400,'Incomplete JSON body')
                     try:
@@ -113,6 +138,8 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
             except ApiError as exc:
                 self.close_connection = True
                 self._json(exc.status,{'error':str(exc)})
+                if method == 'POST' and not body_read:
+                    self._drain_rejected_post()
             except Exception:
                 self.close_connection = True
                 self._json(500,{'error':'The local workspace request could not complete.'})

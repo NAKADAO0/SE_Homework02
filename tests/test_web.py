@@ -1,5 +1,6 @@
 import http.client
 import json
+import random
 from pathlib import Path
 import tempfile
 import threading
@@ -21,23 +22,39 @@ class WebTests(unittest.TestCase):
         self.thread.join()
         self.manager.close()
         self.temp.cleanup()
+    def connect(self):
+        # Only retry a failed TCP allocation, before sending any HTTP request bytes.
+        source = None
+        for attempt in range(5):
+            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5, source_address=source)
+            try:
+                connection.connect()
+                return connection
+            except OSError as error:
+                connection.close()
+                if getattr(error, "winerror", None) != 10048 or attempt == 4:
+                    raise
+                source = ("127.0.0.1", random.randrange(25000, 45000))
+
     def request(self, method, path, body=None, headers=None):
-        connection = http.client.HTTPConnection('127.0.0.1', self.port)
+        connection = self.connect()
         payload = None if body is None else json.dumps(body)
         common = {'Content-Type':'application/json', 'X-SE02-Request':'1', 'Origin':f'http://127.0.0.1:{self.port}'}
         common.update(headers or {})
-        connection.request(method, path, payload, common)
-        response = connection.getresponse()
-        status, data = response.status, response.read()
-        connection.close()
-        return status, data
+        try:
+            connection.request(method, path, payload, common)
+            response = connection.getresponse()
+            return response.status, response.read()
+        finally:
+            connection.close()
     def wait(self, identifier):
-        for _ in range(200):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
             status, data = self.request('GET', '/api/runs/' + identifier)
             item = json.loads(data)
             if item['status'] not in ('pending','running'):
                 return item
-            time.sleep(.02)
+            time.sleep(.08)
         self.fail('run did not finish')
     def test_mock_artifacts_history_download(self):
         status, data = self.request('POST','/api/runs', {'mode':'mock','scenario':'repair_pass','max_repairs':2,'task':'ignored custom task'})
