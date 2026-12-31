@@ -32,6 +32,9 @@ class _RoleAgent:
             prompt += (
                 " Bounded Python checks are enabled. Write just one ordinary pure function with positional "
                 "parameters. Use simple loops, conditionals, integer arithmetic, indexing and flat lists. "
+                "Only multiply two integers. Avoid sequence repetition such as [0] * n or n * 'x'. "
+                "Build lists with [] and append, use pop for stacks, or use a bounded comprehension. "
+                "Keep collections within 256 items and use // only when integer floor division is intended. "
                 "Avoid imports, recursion, generators with yield, lambdas, decorators, I/O, arbitrary "
                 "attributes and extra entry points. Do not hard-code examples or claim check results."
             )
@@ -167,6 +170,8 @@ class RepairAgent(_RoleAgent):
             "changes": {item.issue_id: "<对应修改说明>" for item in context.review.issues},
         }
         return (text + " Exactly two top-level keys: code_artifact and changes. "
+                f"The changes object must contain exactly {len(shape['changes'])} separate entries. "
+                "Even when the same edit fixes multiple issues, explain it under each original ID. "
                 "Replace only the placeholder strings inside the following JSON. "
                 "Keep every field name, number and issue ID. Do not copy any input metadata.\n"
                 "OUTPUT SHAPE\n" + json.dumps(shape, ensure_ascii=False))
