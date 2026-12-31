@@ -40,6 +40,11 @@ def summarize(archive: RunArchive) -> dict:
             for event in archive.events if event.phase == "node" and event.status != "running"
         ],
     }
+    if metadata and metadata.plan.graph:
+        summary["decisions"] = [
+            {"version": e.artifact_version, **e.decision.to_dict(), "detail": e.detail}
+            for e in archive.events if e.phase == "route"
+        ]
     if metadata and metadata.resumed_from:
         summary.update(resumed_from=metadata.resumed_from, reused_nodes=list(metadata.reused_nodes))
     return summary
@@ -66,5 +71,7 @@ def render_text(data: dict) -> str:
         if item.get("cases"):
             labels.append("验收 " + "  ".join(f"{key}={value}" for key, value in item["cases"].items()))
         lines.append("  ".join(labels))
+    for row in data.get("decisions", []):
+        lines.append(f'v{row["version"]} → {row["target"]}  {row["detail"]}')
     lines.extend(f'{step["node"]}  {step["status"]}' for step in data["steps"])
     return "\n".join(lines)

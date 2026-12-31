@@ -23,6 +23,7 @@ class RunArchive:
     messages: tuple[Message, ...]
     events: tuple[ExecutionEvent, ...]
     criteria: AcceptancePlan | None = None
+    updated_task: Task | None = None
 
 
 def _messages(reader, state):
@@ -42,15 +43,19 @@ def _messages(reader, state):
     return tuple(messages)
 
 
-def _outputs(reader, state, criteria):
+def _outputs(reader, state, criteria, late_analysis):
     refs = state.artifact_refs
-    known = ["task.json", "run.json", "criteria.json"]
+    known = ["task.json", "run.json", "task_update.json"]
+    if not late_analysis:
+        known.append("criteria.json")
     versions, reports, fixes = [], [], []
     for version in (1, 2, 3):
         path, meta = f"code/v{version}.py", f"code/v{version}.json"
         review = f"reviews/review_{version - 1}.json"
         fix = f"fixes/fix_v{version}.json"
         known.extend([path, meta])
+        if version == 1 and late_analysis:
+            known.append("criteria.json")
         if version > 1:
             known.append(fix)
         known.append(review)
@@ -100,7 +105,8 @@ def _validate_outcome(record: RunArchive):
     if ((state.status == "succeeded") != (verdict == "pass")
             or state.current_node != f"review_{state.repair_count}"):
         raise ValidationError("Terminal state does not match the final review")
-    if state.status == "needs_attention" and metadata and state.repair_count != metadata.plan.max_repairs:
+    if (state.status == "needs_attention" and metadata and not metadata.plan.graph
+            and state.repair_count != metadata.plan.max_repairs):
         raise ValidationError("Repair budget was not exhausted")
 
 
@@ -133,23 +139,37 @@ def _load(directory: str | Path, *, recovery: bool) -> RunArchive:
     metadata = None
     if "run.json" in state.artifact_refs:
         metadata = RunMetadata.from_dict(reader.document("run.json"))
+    plan = metadata.plan if metadata else None
+    late = bool(plan and plan.intro[-1] == "analyst")
+    updated = None
+    if "task_update.json" in state.artifact_refs:
+        updated = Task.from_dict(reader.document("task_update.json"))
+        if not task or not plan or not plan.amended or updated.task_id != task.task_id:
+            raise ValidationError("unexpected task update")
+        change = updated.description.removeprefix(task.description + Task.UPDATE_HEADER)
+        if task.amended(change) != updated:
+            raise ValidationError("updated task must keep the original brief")
+    elif plan and plan.amended:
+        raise ValidationError("missing task update")
     criteria = None
     if "criteria.json" in state.artifact_refs:
-        if not task or not metadata or not metadata.plan.with_analyst:
+        if not task or not plan or not plan.with_analyst:
             raise ValidationError("unexpected acceptance plan")
         criteria = AcceptancePlan.from_dict(reader.document("criteria.json"))
         criteria.validate_for(task)
-    elif metadata and metadata.plan.with_analyst and not (
-            state.status in {"failed", "running"} and state.current_node in {"analyst", "setup"}):
+    elif plan and plan.with_analyst and not (
+            state.status in {"failed", "running"} and state.current_node in {"setup", *plan.intro}):
         raise ValidationError("missing acceptance plan")
-    versions, reports, fixes = _outputs(reader, state, criteria)
-    if versions and metadata and metadata.plan.with_analyst and criteria is None:
-        raise ValidationError("code precedes acceptance planning")
+    versions, reports, fixes = _outputs(reader, state, criteria, late)
+    if plan and plan.with_analyst and criteria is None and (reports or (versions and not late)):
+        raise ValidationError("missing analysis before a dependent step")
+    if late and criteria and not versions:
+        raise ValidationError("late analysis requires an initial version")
     messages = _messages(reader, state)
     events = tuple(ExecutionEvent.from_dict(row) for row in reader.records("events.jsonl"))
     if not events or any(event.run_id != state.run_id for event in events):
         raise ValidationError("Missing events or event from another run")
-    record = RunArchive(state, metadata, task, versions, reports, fixes, messages, events, criteria)
+    record = RunArchive(state, metadata, task, versions, reports, fixes, messages, events, criteria, updated)
     _validate_outcome(record)
     validate_timeline(record)
     return record

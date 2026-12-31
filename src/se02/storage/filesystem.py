@@ -109,6 +109,11 @@ class ArtifactStore:
     def save_task(self, task: Task) -> str:
         return self._atomic_write("task.json", _json(task.to_dict()))
 
+    def save_task_update(self, task: Task) -> str:
+        if Task.from_dict(self._read("task.json")).task_id != task.task_id:
+            raise ValidationError("updated task belongs to another run")
+        return self._atomic_write("task_update.json", _json(task.to_dict()))
+
     def save_criteria(self, criteria: AcceptancePlan) -> str:
         criteria.validate_for(Task.from_dict(self._read("task.json")))
         return self._atomic_write("criteria.json", _json(criteria.to_dict()))

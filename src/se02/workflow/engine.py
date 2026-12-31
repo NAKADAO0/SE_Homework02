@@ -1,10 +1,12 @@
 """Sequential orchestration with explicit persistence and bounded repair rounds."""
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from se02.agents import Agent, AgentOutput, CodingAgent, RepairAgent, RequirementsAgent, ReviewAgent
-from se02.domain import CodeArtifact, ExecutionEvent, Role, Task, ValidationError
+from se02.domain import CodeArtifact, ExecutionEvent, ReviewReport, Role, Task, ValidationError
+from se02.domain.graph import Choice, Route
 from se02.domain.plan import RunPlan
 from se02.providers import Provider
 from se02.storage import ArtifactStore
@@ -20,12 +22,16 @@ class Workflow:
     def __init__(self, provider: Provider, *, root: str | Path = "runs",
                  agents: Mapping[Role, Agent] | None = None,
                  on_event: Callable[[ExecutionEvent], None] | None = None,
-                 review_checks: Sequence[ReviewCheck] = ()):
+                 review_checks: Sequence[ReviewCheck] = (),
+                 decide: Callable[[ReviewReport, CodeArtifact], Choice] | None = None):
         """Local checks run on every version. A returned issue rejects it before provider review."""
         if not callable(getattr(provider, "complete", None)):
             raise ValidationError("provider must implement complete(request)")
         if on_event is not None and not callable(on_event):
             raise ValidationError("on_event must be callable")
+        if decide is not None and not callable(decide):
+            raise ValidationError("decide must be callable")
+        self.decide = decide
         self.on_event = on_event
         self.root = Path(root)
         self.agents: dict[Role, Agent] = {
@@ -48,7 +54,7 @@ class Workflow:
                              for check in review_checks)
 
     def run(self, task: Task, config: WorkflowConfig | None = None, *,
-            initial_code: CodeArtifact | None = None) -> RunResult:
+            initial_code: CodeArtifact | None = None, change_request: str | None = None) -> RunResult:
         if not isinstance(task, Task):
             raise ValidationError("task must be a Task")
         config = WorkflowConfig() if config is None else config
@@ -58,34 +64,59 @@ class Workflow:
             raise ValidationError("initial_code must be a version 1 CodeArtifact")
         plan = RunPlan(entry="upload" if initial_code is not None else "task",
                        max_repairs=config.max_repairs, review_checks=self._checks,
-                       with_analyst=config.with_analyst)
-        return self._execute(task, plan, initial_code)
+                       with_analyst=config.with_analyst, graph=config.graph, amended=change_request is not None)
+        updated_task = task.amended(change_request) if change_request is not None else None
+        return self._execute(task, plan, initial_code, updated_task=updated_task)
 
     def resume(self, directory: str | Path, *, credential: str | None = None,
-               expected_task: Task | None = None) -> RunResult:
+               expected_task: Task | None = None, expected_plan: RunPlan | None = None,
+               expected_update: Task | None = None) -> RunResult:
         """Revalidate and copy prior node outputs into a new run before making another request."""
         from .recovery import load_recovery
 
         previous, reused = load_recovery(directory, credential=credential, expected_task=expected_task)
         plan = previous.metadata.plan
+        if expected_plan and (expected_plan != plan or expected_update != previous.updated_task):
+            raise ValidationError("checkpoint inputs changed after validation")
         if plan.review_checks != self._checks:
             raise ValidationError("recovery must retain the original review checks")
         original = previous.versions[0] if plan.entry == "upload" else None
-        return self._execute(previous.task, plan, original, resumed_from=previous.state.run_id, reused=reused)
+        routes = {event.node: event.decision for event in previous.events if event.phase == "route"}
+        return self._execute(previous.task, plan, original, resumed_from=previous.state.run_id, reused=reused,
+                             updated_task=previous.updated_task, routes=routes)
 
     def _execute(self, task: Task, plan: RunPlan, initial_code: CodeArtifact | None, *,
-                 resumed_from: str | None = None, reused: Mapping[str, AgentOutput] | None = None) -> RunResult:
+                 resumed_from: str | None = None, reused: Mapping[str, AgentOutput] | None = None,
+                 updated_task: Task | None = None, routes: Mapping[str, Route] | None = None) -> RunResult:
         # Creation errors propagate. No run exists yet to receive a failed snapshot.
         journal = RunJournal(ArtifactStore.create(self.root), self.on_event)
         runner = NodeRunner(task, dict(self.agents), journal, reused=reused or {})
         try:
-            journal.prepare(task, plan, resumed_from=resumed_from, reused_nodes=tuple(runner.reused))
-            if plan.with_analyst:
-                runner = runner.analyze()
-            code = runner.initial(initial_code)
+            journal.prepare(task, plan, resumed_from=resumed_from, reused_nodes=tuple(runner.reused),
+                            updated_task=updated_task)
+            for name in plan.intro:
+                if name == "analyst":
+                    if updated_task is not None:
+                        runner = replace(runner, task=updated_task)
+                        journal.task_ref = journal.updated_ref
+                    runner = runner.analyze()
+                else:
+                    code = runner.initial(initial_code)
+            previous = None
             for step in plan.rounds():
                 report = runner.review(step, code)
                 action = step.decide(report)
+                if plan.graph:
+                    route = (routes or {}).get(step.review_node) or plan.graph.route(report, previous)
+                    if route is None:
+                        # Without an interactive handler, never assume consent to another model call.
+                        choice = self.decide(report, code) if self.decide else "manual"
+                        route = plan.graph.route(report, previous, choice=choice)
+                        if route is None:
+                            raise ValidationError("A decision is required to continue")
+                    journal.route(step.version, route)
+                    action = route.action
+                previous = report
                 if action == "repair":
                     code = runner.repair(step, code, report)
                     continue
