@@ -87,4 +87,5 @@ python scripts/build_release.py
 
 - [架构说明](Design.md) 和 [编排扩展](docs/WORKFLOW_GUIDE.md) 解释版本绑定、角色替换与本地检查。
 - [Web 接口](docs/WEB_UI.md) 和 [模型适配](docs/HTTP_PROVIDER.md) 说明配置、超时与错误。
-- [验收用例](docs/ACCEPTANCE.md) 列出离线场景、预期结果和解压后的检查步骤。
+- [验收用例](docs/ACCEPTANCE.md) 给出离线场景、对应测试和解压后的检查步骤。需要调用真实模型时，请按 [命令行说明](docs/CLI_GUIDE.md) 配置验收脚本。
+- [存储示例](examples/infrastructure_demo.py) 在初审后保存检查点。要查看最终代码和复审结果，请使用上面的 `demo` 命令。

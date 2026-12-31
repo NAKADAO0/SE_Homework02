@@ -22,4 +22,8 @@
 3. 单次运行的消息只传递已登记的相对路径。运行目录之间不共享可变状态。单个目录由一个写入者管理。
 4. 新产物以独占方式发布，已有版本不会被覆盖。状态文件按允许的状态转换更新。运行日志可能包含代码及任务文本，默认排除在 Git 和课程打包之外。
 
-`examples/infrastructure_demo.py` 仅演示底层存储检查点。查看完整终态请使用 `demo` 或 `run`。
+## 检查点和完整工作流
+
+[存储示例](../examples/infrastructure_demo.py) 写入初稿、首次审查报告和角色消息后退出。输出中的 `current_node` 为 `awaiting_workflow`，`workflow_complete` 为 `false`。状态文件保留 `running` 表示流程尚未得出终态，此时没有后台任务在继续执行。
+
+要查看修复和复审，请运行 `python -m se02 demo --scenario repair_pass`。它会新建一次完整运行。对这次运行使用 `inspect` 可核对最终代码、审查结果及消息引用。
