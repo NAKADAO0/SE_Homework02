@@ -75,6 +75,24 @@ class AgentTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             RepairAgent(ResponseProvider(json.dumps(response))).run(AgentInput(task=TASK, code=artifact, review=report))
 
+    def test_repair_prompt_has_exact_envelope_and_rejects_stray_top_level_keys(self):
+        mock = MockProvider("repair_pass")
+        code = CodingAgent(mock).run(AgentInput(task=TASK))
+        review = ReviewAgent(mock).run(AgentInput(task=TASK, code=code))
+        context = AgentInput(task=TASK, code=code, review=review)
+        fixed = RepairAgent(mock).run(context).to_dict()
+        provider = ResponseProvider(json.dumps(fixed | {"assessment": "not allowed"}))
+        with self.assertRaises(ValidationError):
+            RepairAgent(provider).run(context)
+        prompt = provider.requests[0].system_prompt
+        shape = json.loads(prompt.split("OUTPUT SHAPE\n")[-1])
+        self.assertEqual(set(shape), {"code_artifact", "changes"})
+        self.assertEqual(set(shape["code_artifact"]), set(fixed["code_artifact"]))
+        self.assertEqual(shape["code_artifact"]["parent_version"], 1)
+        self.assertEqual(shape["code_artifact"]["version"], 2)
+        self.assertEqual(set(shape["changes"]), set(fixed["changes"]))
+        self.assertNotIn(code.source, prompt)
+
     def test_invalid_context_never_calls_provider(self):
         p = ResponseProvider("{}")
         with self.assertRaises(ValidationError):
