@@ -13,7 +13,7 @@ python -m se02 demo --scenario call_failure
 python -m se02 acm-review --source src/se02/examples/cses1643_v1.py
 ```
 
-`demo` 默认使用固定求和示例。四种场景分别演示直接通过、修复后通过、持续拒绝和调用失败。最后两个场景按设计返回非零退出码。课堂题目的 `acm-review` 仅识别配套源码及修复版。
+`demo` 默认使用固定求和示例。可选场景有直接通过、修复后通过、持续拒绝、首次调用失败和修复时中断。后三种场景在默认预算下按设计返回非零退出码。课堂题目的 `acm-review` 仅识别配套源码及修复版。
 
 | 退出码 | 含义 |
 | --- | --- |
@@ -67,3 +67,17 @@ python examples/live_acceptance.py --config config.example.toml --inject-defect 
 第一条命令由模型生成初稿。第二条使用求和样例的已知缺陷，模型负责审查和修复。脚本不会执行生成的 Python 代码。
 
 省略 `--config` 时通过 `SE02_BASE_URL`、`SE02_MODEL` 和 `SE02_API_KEY` 配置。`--evidence` 必须指向尚不存在的目录，脚本向其中复制运行文件和 `acceptance.json`。分享前请检查文件中的题面、源码及服务地址。
+
+## 逐项验收与中断恢复
+
+给 `demo`、`run` 或 `examples/live_acceptance.py` 添加 `--with-analyst` 即可开启需求分析。在线模式下会增加一次模型请求。请在题面写清函数名、参数、正常行为和边界条件。开启后可以在 `criteria.json` 查看用例，在每份审查报告的 `assessments` 查看对应依据。
+
+以下示例完全离线。第一条命令在修复时模拟中断，按设计返回退出码 1。第二条继续未完成的节点，第三条核对复用范围和复审结果。
+
+```powershell
+$failed = python -m se02 demo --scenario repair_failure --with-analyst --quiet --json | ConvertFrom-Json
+$retry = python -m se02 resume $failed.run_dir --provider mock --quiet --json | ConvertFrom-Json
+python -m se02 inspect $retry.run_dir
+```
+
+`resume` 要求明确选择 `--provider`。在线任务请确认原任务及代码可以继续发送，再传入 `--provider http --config config.example.toml`。只对已经停止、记录完整的任务执行此命令。原文件保持不变，修复上限沿用原计划。离线模型只适用于内置求和样例。

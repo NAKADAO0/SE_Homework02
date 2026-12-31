@@ -29,11 +29,12 @@ print(result.state.status, result.final_code_ref)
 
 | 角色 | 收到 | 返回 |
 | --- | --- | --- |
-| coder | 任务 | CodeArtifact v1 |
-| reviewer | 任务、当前代码 | 对应版本的 ReviewReport |
-| fixer | 任务、当前代码、失败报告 | 下一版代码和逐项修改说明组成的 FixResult |
+| analyst | 仅任务 | 含普通和边界用例的 AcceptancePlan |
+| coder | 任务、可选验收标准 | CodeArtifact v1 |
+| reviewer | 任务、当前代码、可选验收标准 | 含逐项依据的 ReviewReport |
+| fixer | 任务、当前代码、失败报告、可选验收标准 | 下一版代码和逐项修改说明组成的 FixResult |
 
-调用 `workflow.run(task, initial_code=artifact)` 可从上传的 v1 开始。第一个节点为 upload，随后由 reviewer 审查。原文件不会被覆盖。
+调用 `workflow.run(task, initial_code=artifact)` 可从上传的 v1 开始。使用 `WorkflowConfig(with_analyst=True)` 时先进行需求分析。上传入口将跳过编码，保存原稿后交给 reviewer 审查。原文件不会被覆盖。
 
 ## 如何定位没有通过的原因
 

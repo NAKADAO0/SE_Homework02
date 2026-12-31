@@ -18,6 +18,11 @@
 | 配置不完整或任务含密钥 | [入口校验](../tests/test_entry_points.py) 和 [验收脚本](../tests/test_live_acceptance.py) | 报错退出，既不发送请求也不写入任务 |
 | 从本机 HTTP 服务读取模型响应 | [模型验收](../tests/test_live_acceptance.py) | 环境变量优先于 TOML，按修复上限执行，导出内容不含测试凭据 |
 
+## 验收标准与故障恢复
+
+- [角色间的用例传递](../tests/test_analyst_workflow.py) 检查需求分析、编码、初审、修复和复审共用一份用例。对用例内容或源码的未授权改动会导致归档检查失败。
+- [恢复测试](../tests/test_recovery.py) 验证中断恢复、受损文件拒绝、重启后重新读取、保留原记录和跳过已完成模型请求。
+
 ## 2. 人工语义验收
 
 选择 [空列表求和](../examples/tasks/sum.txt)、[括号配对](../examples/tasks/brackets.txt) 或 [按顺序去重](../examples/tasks/unique.txt) 的题面，按 [命令行说明](CLI_GUIDE.md) 配置模型。发送前确认题面与源码适合交给所选服务。
@@ -61,4 +66,4 @@ python -m playwright install chromium --only-shell
 python scripts/check_workbench.py
 ```
 
-验收覆盖四种离线场景、零修复预算、桌面与窄屏、恢复历史记录、从 v1 视图下载已通过复审的 v2、UTF-8 上传及原始字节保留。
+浏览器验收覆盖五种离线场景、零修复预算、桌面与窄屏、恢复历史记录、用例行号定位、故障恢复、从 v1 视图下载已通过复审的 v2、UTF-8 上传及原始字节保留。
