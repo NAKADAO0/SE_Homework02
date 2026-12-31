@@ -133,7 +133,7 @@ class FlowGraph(Contract):
             raise ValidationError("检查审查和分流出口。通过才能交付，退回后转人工或修复，修复后必须复审。")
 
     def route(self, report: "ReviewReport", previous: "ReviewReport | None" = None, *,
-              choice: Choice | None = None) -> Route | None:
+              choice: Choice | None = None, behavior_failed: bool = False) -> Route | None:
         """Resolve a real verdict. Only an eligible human gate may consume a new choice."""
         passed = report.verdict == "pass"
         exhausted = report.artifact_version > self.max_repairs
@@ -159,7 +159,8 @@ class FlowGraph(Contract):
             repair, reason = True, "automatic"
         else:
             if self.rule == "unmet":
-                repair = any(case.status in ("missed", "blocked") for case in report.assessments)
+                repair = behavior_failed or any(case.status in ("missed", "blocked")
+                                                 for case in report.assessments)
             else:
                 levels = {"blocker", "major"} if self.rule == "major" else {"blocker"}
                 repair = any(issue.severity in levels for issue in report.issues)

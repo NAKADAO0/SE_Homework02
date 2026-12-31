@@ -28,6 +28,8 @@ def load_recovery(directory: str | Path, *, credential: str | None,
     _check_data(record.task.to_dict(), credential)
     if record.updated_task:
         _check_data(record.updated_task.to_dict(), credential)
+    if record.suite is not None:
+        _check_data(record.suite.to_dict(), credential)
     available = {}
     if record.criteria:
         available["analyst"] = record.criteria
@@ -37,7 +39,8 @@ def load_recovery(directory: str | Path, *, credential: str | None,
             available[initial] = code
         else:
             available[f"repair_{code.version - 1}"] = record.fixes[code.version - 2]
-    for report in record.reviews:
+    original = tuple(check.reviewer for check in record.evidence) or record.reviews
+    for report in original:
         available[f"review_{report.artifact_version - 1}"] = report
 
     # A partial write is not a completed node. Only inputs in the validated prefix are reusable.

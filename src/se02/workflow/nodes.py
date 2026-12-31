@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Literal, overload
 
+from se02.acceptance.evidence import Evidence, Suite
 from se02.agents import Agent, AgentInput, AgentOutput
 from se02.agents.base import validate_output
 from se02.domain import AcceptancePlan, CodeArtifact, FixResult, ReviewReport, Role, Task, ValidationError
@@ -18,6 +19,7 @@ class NodeRunner:
     agents: Mapping[Role, Agent]
     journal: RunJournal
     criteria: AcceptancePlan | None = None
+    suite: Suite | None = None
     reused: Mapping[str, AgentOutput] = field(default_factory=dict)
 
     @overload
@@ -76,17 +78,20 @@ class NodeRunner:
         self.journal.send("workflow", receiver, "task", self.journal.task_ref)
         self.journal.send(step.sender, receiver, "code", self.journal.code_ref)
 
-    def review(self, step: ReviewRound, code: CodeArtifact) -> ReviewReport:
+    def review(self, step: ReviewRound, code: CodeArtifact) -> tuple[ReviewReport, bool]:
         self.journal.select(step.review_node)
         self._deliver("reviewer", step, code)
         report = self._invoke("reviewer", AgentInput(task=self.task, code=code))
         if self.criteria is not None:
             # The workflow binds the report to exactly what was sent, independently of model output.
             report = replace(report, criteria_sha256=self.criteria.digest())
-        self.journal.save_review(report, code, step.version - 1)
+        evidence = Evidence.collect(code, self.suite, report) if self.suite else None
+        if evidence is not None:
+            report = evidence.decision()
+        self.journal.save_review(report, code, step.version - 1, evidence=evidence)
         verdict = "审查通过" if report.verdict == "pass" else f"审查未通过（发现 {len(report.issues)} 项问题）"
         self.journal.complete(code.version, f"本次审查结论【{verdict}】：{report.summary}")
-        return report
+        return report, evidence is not None and evidence.status != "passed"
 
     def repair(self, step: ReviewRound, code: CodeArtifact, report: ReviewReport) -> CodeArtifact:
         if step.repair_node is None or step.decide(report) != "repair":
