@@ -1,0 +1,51 @@
+"""Pure review decisions. The policy never reads or writes a run directory."""
+
+from dataclasses import dataclass
+from typing import Literal
+
+from .base import Contract
+from .errors import ValidationError
+from .models import ReviewReport
+
+Decision = Literal["repair", "succeeded", "needs_attention"]
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewRound:
+    version: int
+    sender: Literal["user", "coder", "fixer"]
+    can_repair: bool
+
+    @property
+    def review_node(self) -> str:
+        # External artifacts use one-based versions and zero-based review indices.
+        return f"review_{self.version - 1}"
+
+    @property
+    def repair_node(self) -> str | None:
+        return f"repair_{self.version}" if self.can_repair else None
+
+    def decide(self, report: ReviewReport) -> Decision:
+        if report.artifact_version != self.version:
+            raise ValidationError("review does not match the current round")
+        if report.verdict == "pass":
+            return "succeeded"
+        return "repair" if self.can_repair else "needs_attention"
+
+
+@dataclass(frozen=True, kw_only=True)
+class RunPlan(Contract):
+    """The bounded schedule. Provider retries never consume a repair slot."""
+
+    entry: Literal["task", "upload"]
+    max_repairs: Literal[0, 1, 2]
+    review_checks: tuple[Literal["python_syntax", "custom"], ...] = ()
+    schema_version: Literal[1] = 1
+
+    def rounds(self) -> tuple[ReviewRound, ...]:
+        first = "user" if self.entry == "upload" else "coder"
+        return tuple(
+            ReviewRound(version=index + 1, sender=first if index == 0 else "fixer",
+                        can_repair=index < self.max_repairs)
+            for index in range(self.max_repairs + 1)
+        )
