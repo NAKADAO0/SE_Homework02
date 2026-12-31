@@ -11,11 +11,11 @@ from threading import RLock
 from uuid import uuid4
 
 from se02 import __version__
-from se02.cli import DEMO_TASK
+from se02.application import DEMO_TASK, build_http_provider, check_input
 from se02.config import Settings
 from se02.domain import CodeArtifact, ExecutionEvent, ReviewReport, RunState, Task, ValidationError
 from se02.domain.plan import RunMetadata
-from se02.providers import HttpProvider, MockProvider
+from se02.providers import MockProvider
 from se02.workflow import Workflow, WorkflowConfig
 
 ID = re.compile(r'[a-f0-9]{32}\Z')
@@ -58,11 +58,8 @@ class JobManager:
         self.settings = settings or Settings()
         self._secret = self.settings.api_key
         self._factory = provider_factory
-        self._provider = None
-        if provider_factory is None and self.settings.base_url and self.settings.model and self.settings.api_key:
-            self._provider = HttpProvider(base_url=self.settings.base_url, model=self.settings.model,
-                api_key=self.settings.api_key, timeout=self.settings.timeout,
-                max_retries=self.settings.max_retries, retry_delay=self.settings.retry_delay)
+        self._provider = (build_http_provider(self.settings)
+                          if provider_factory is None and self.settings.has_http_settings else None)
         self._lock = RLock()
         self._jobs = {}
         self._active = None
@@ -150,13 +147,14 @@ class JobManager:
             filename, source = body.get('filename'), body.get('source')
             if (not isinstance(filename,str) or not re.fullmatch(r'[^/\\\x00-\x1f:]{1,120}\.py',filename,re.I)
                     or filename in ('.py','..py') or not isinstance(source,str) or not source.strip()
-                    or '\x00' in source or any(0xD800 <= ord(c) <= 0xDFFF for c in source)
                     or len(source.encode('utf-8',errors='replace')) > 32768):
                 raise ApiError(400,'Upload a nonempty UTF-8 .py file of at most 32 KiB')
             if body.get('mode','http') != 'http' or 'scenario' in body or 'task' in body:
                 raise ApiError(400,'Uploaded files use the CLI HTTP model configuration only')
-            if self._secret and self._secret in source:
-                raise ApiError(400,'File must not contain the configured credential')
+            try:
+                check_input(source, self._secret, "File")
+            except ValidationError as error:
+                raise ApiError(400, str(error)) from None
             body = dict(body, mode='http', task='审查上传的 Python 文件 '+filename+'，重点检查核心逻辑与关键边界缺陷（如除零异常 ZeroDivisionError、空输入等），每次审查完后用中文给出本次审查结论；修复时遵循最小改动原则，保持代码简洁直观，保留原有功能和公开接口。')
         mode, scenario = body.get('mode','mock'), body.get('scenario','direct_pass')
         repairs = body.get('max_repairs', self.settings.max_repairs)
@@ -165,13 +163,12 @@ class JobManager:
         supplied = body.get('task','')
         if not isinstance(supplied,str) or len(supplied)>10000:
             raise ApiError(400,'Task must be text of at most 10000 characters')
-        if self._secret and self._secret in supplied:
-            raise ApiError(400,'Task must not contain the configured credential')
         description = DEMO_TASK if mode == 'mock' else supplied
         try:
+            check_input(supplied, self._secret, "Task")
             Task(task_id='validation', description=description)
-        except ValidationError:
-            raise ApiError(400,'Task must be nonempty text of at most 10000 characters') from None
+        except ValidationError as error:
+            raise ApiError(400, str(error)) from None
         if mode == 'http' and not self.config()['live_available']:
             raise ApiError(400,'Real model is not configured; set server configuration and SE02_API_KEY')
         with self._lock:
