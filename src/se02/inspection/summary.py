@@ -40,6 +40,11 @@ def summarize(archive: RunArchive) -> dict:
             for event in archive.events if event.phase == "node" and event.status != "running"
         ],
     }
+    usage = [e.usage for e in archive.events if e.usage]
+    if usage:
+        summary["usage"] = {"models": sorted({row.model for row in usage}), "recorded_calls": len(usage),
+                            "prompt_tokens": sum(row.prompt_tokens for row in usage),
+                            "completion_tokens": sum(row.completion_tokens for row in usage)}
     if metadata and metadata.plan.graph:
         summary["decisions"] = [
             {"version": e.artifact_version, **e.decision.to_dict(), "detail": e.detail}
@@ -59,6 +64,10 @@ def render_text(data: dict) -> str:
         f'修复 {data["repair_count"]}/{budget}  消息 {data["message_count"]}  '
         f'模型请求尝试 {data["provider_attempts"]}',
     ]
+    if data.get("usage"):
+        usage = data["usage"]
+        lines.append(f'已报告用量 {usage["recorded_calls"]} 次 · 输入 {usage["prompt_tokens"]} '
+                     f'输出 {usage["completion_tokens"]} tokens')
     if data.get("resumed_from"):
         lines.append(f'恢复来源 {data["resumed_from"]} · 复用 {len(data["reused_nodes"])} 个节点')
     for item in data["versions"]:

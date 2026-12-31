@@ -11,6 +11,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from se02 import __version__
 from se02.config import Settings
 from se02.domain import ProviderError, ValidationError
+from se02.domain.models import ModelUsage
 from .base import ProviderRequest
 from .telemetry import ProviderAttempt, emit_attempt
 
@@ -76,7 +77,7 @@ class HttpProvider:
             started = time.perf_counter()
             emit_attempt(ProviderAttempt(attempt=attempt, status="running", elapsed_ms=0, detail="HTTP request started"))
             try:
-                content = self._perform(payload)
+                content, usage = self._perform(payload)
             except ProviderError as exc:
                 emit_attempt(ProviderAttempt(attempt=attempt, status="failed",
                                              elapsed_ms=(time.perf_counter() - started) * 1000, detail=str(exc)))
@@ -85,10 +86,24 @@ class HttpProvider:
                 time.sleep(min(30, self.retry_delay * 2 ** (attempt - 1)))
             else:
                 emit_attempt(ProviderAttempt(attempt=attempt, status="completed",
-                                             elapsed_ms=(time.perf_counter() - started) * 1000, detail="HTTP response accepted"))
+                                             elapsed_ms=(time.perf_counter() - started) * 1000,
+                                             detail="HTTP response accepted", usage=usage))
                 return content
 
-    def _perform(self, payload: bytes) -> str:
+    def _usage(self, data: dict) -> ModelUsage | None:
+        # Usage is optional, including on compatible endpoints. Ignore unexpected labels and fields.
+        model = data.get("model")
+        counts = data.get("usage")
+        if (not isinstance(model, str) or self._api_key in model or not isinstance(counts, dict)
+                or not (model == self.model or self.model == "deepseek-flash" and model.startswith("deepseek-"))):
+            return None
+        try:
+            return ModelUsage(model=model, prompt_tokens=counts.get("prompt_tokens"),
+                              completion_tokens=counts.get("completion_tokens"))
+        except ValidationError:
+            return None
+
+    def _perform(self, payload: bytes) -> tuple[str, ModelUsage | None]:
         request = Request(self.base_url + "/chat/completions", data=payload, method="POST",
                           headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json",
                                    "Accept": "application/json", "User-Agent": f"SE02-Workflow/{__version__}"})
@@ -136,4 +151,4 @@ class HttpProvider:
             raise ProviderError("Model response JSON is too deeply nested", retryable=False) from None
         if sensitive:
             raise ProviderError("Model response contained protected credential data", retryable=False)
-        return content
+        return content, self._usage(data)

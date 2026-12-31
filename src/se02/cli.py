@@ -12,6 +12,7 @@ from se02.application import DEMO_TASK, build_http_provider, check_input
 from se02.config import load_config
 from se02.domain import CodeArtifact, Task, ValidationError
 from se02.domain.errors import DomainError
+from se02.domain.graph import FlowGraph
 from se02.providers import MockProvider
 from se02.providers.mock import SCENARIOS
 from se02.workflow import RunResult, Workflow, WorkflowConfig, check_python_syntax
@@ -33,8 +34,10 @@ def parser() -> CliParser:
         if command == 'run':
             sub.add_argument('--task', required=True, help='UTF-8 task description file')
             sub.add_argument('--source', type=Path, help='UTF-8 Python submission to review as version 1')
+            sub.add_argument("--change", type=Path, help="additional requirements after the first draft")
             sub.add_argument('--check-syntax', action='store_true',
                              help='check Python syntax before each review without executing the source')
+        sub.add_argument("--graph", type=Path, help="validated JSON exported from the workflow designer")
         sub.add_argument('--with-analyst', action='store_true',
                          help='derive acceptance cases before coding and trace them in every review')
         sub.add_argument('--config', help='TOML configuration file')
@@ -144,6 +147,23 @@ def read_task_file(path: Path | str) -> str:
         raise ValidationError("task must be a readable UTF-8 file") from None
 
 
+def _load_graph(path: Path) -> FlowGraph:
+    def unique(items):
+        data = dict(items)
+        if len(data) != len(items):
+            raise ValueError("duplicate key")
+        return data
+
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(32769)
+        if len(raw) > 32768:
+            raise ValueError("graph too large")
+        return FlowGraph.from_dict(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique))
+    except (OSError, ValueError, UnicodeError, RecursionError, OverflowError):
+        raise ValidationError("Expected a valid designer JSON document of at most 32 KiB") from None
+
+
 def _run(args, safe) -> int:
     initial_code = None
     if args.command == 'demo':
@@ -163,9 +183,18 @@ def _run(args, safe) -> int:
             print(safe(f'[{event.phase}] {event.node} {event.status} attempt={event.attempt}'), file=sys.stderr)
 
     checks = (check_python_syntax,) if args.command == 'run' and args.check_syntax else ()
+    plan = WorkflowConfig(max_repairs=config.max_repairs, with_analyst=args.with_analyst)
+    if args.graph:
+        plan = WorkflowConfig.from_graph(_load_graph(args.graph))
+        if ((args.max_repairs is not None and args.max_repairs != plan.max_repairs)
+                or (args.with_analyst and not plan.with_analyst)):
+            raise ValidationError("Command-line settings disagree with the diagram")
+    change = None
+    if args.command == "run" and args.change:
+        change = read_task_file(args.change)
+        check_input(change, config.api_key, "change")
     result = Workflow(provider, root=config.output_dir, on_event=progress, review_checks=checks).run(
-        task, WorkflowConfig(max_repairs=config.max_repairs, with_analyst=args.with_analyst),
-        initial_code=initial_code)
+        task, plan, initial_code=initial_code, change_request=change)
     return _show_result(result, args, safe)
 
 

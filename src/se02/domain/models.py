@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+import re
 from typing import Literal
 
 from .base import Contract, identifier, relative_ref, text, utc_now
@@ -203,6 +204,21 @@ class RunState(Contract):
 
 
 @dataclass(frozen=True, kw_only=True)
+class ModelUsage(Contract):
+    """Only the reported public model ID and token counts may enter the journal."""
+
+    model: str
+    prompt_tokens: int
+    completion_tokens: int
+
+    def validate(self):
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,95}", self.model):
+            raise ValidationError("invalid model label")
+        if not all(0 <= n < 100_000_000 for n in (self.prompt_tokens, self.completion_tokens)):
+            raise ValidationError("invalid token counts")
+
+
+@dataclass(frozen=True, kw_only=True)
 class ExecutionEvent(Contract):
     run_id: str
     node: str
@@ -215,8 +231,11 @@ class ExecutionEvent(Contract):
     created_at: datetime = field(default_factory=utc_now)
     schema_version: Literal[1] = 1
     decision: Route | None = field(default=None, metadata={"omit_default": True})
+    usage: ModelUsage | None = field(default=None, metadata={"omit_default": True})
 
     def validate(self):
+        if self.usage and (self.phase != "provider" or self.status != "completed"):
+            raise ValidationError("usage requires a completed model request")
         if (self.decision is not None) != (self.phase == "route"):
             raise ValidationError("Only route events must carry a decision")
         if self.phase == "route" and (self.status != "completed" or not self.artifact_version or self.attempt != 1):

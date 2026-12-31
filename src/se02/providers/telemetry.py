@@ -6,6 +6,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Literal
 
+from se02.domain.models import ModelUsage
+
 
 @dataclass(frozen=True, kw_only=True)
 class ProviderAttempt:
@@ -13,6 +15,7 @@ class ProviderAttempt:
     status: Literal["running", "completed", "failed"]
     elapsed_ms: float
     detail: str
+    usage: ModelUsage | None = None
 
 
 _observer: ContextVar[Callable[[ProviderAttempt], None] | None] = ContextVar("se02_provider_observer", default=None)

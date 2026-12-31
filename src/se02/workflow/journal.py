@@ -79,7 +79,7 @@ class RunJournal:
     def attempt(self, event: ProviderAttempt) -> None:
         self._emit(ExecutionEvent(
             run_id=self.store.run_id, node=self.node, status=event.status, phase="provider",
-            attempt=event.attempt, elapsed_ms=event.elapsed_ms, detail=event.detail,
+            attempt=event.attempt, elapsed_ms=event.elapsed_ms, detail=event.detail, usage=event.usage,
         ))
 
     def start(self, version: int | None = None, *, repair_count: int | None = None) -> None:
