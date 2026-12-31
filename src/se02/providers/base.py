@@ -36,6 +36,14 @@ class ProviderRequest(Contract):
             self.review.validate_criteria(self.code, self.criteria)
 
 
+@dataclass(frozen=True, kw_only=True)
+class ProjectRequest:
+    """The project runner supplies a scoped text snapshot in place of a single artifact."""
+    role: Role
+    system_prompt: str
+    context: dict
+
+
 class Provider(Protocol):
     def complete(self, request: ProviderRequest) -> str:
         """Return a response or raise ProviderError; never execute generated code."""

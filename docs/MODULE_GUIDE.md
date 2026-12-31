@@ -1,5 +1,7 @@
 # 运行目录与数据契约
 
+项目 ZIP 的独立记录位于 `runs/web/projects/<id>/`，详见[项目记录和接口](PROJECTS.md)。本页其余内容介绍单文件工作流。
+
 从项目根目录运行 `python -m se02 demo --scenario repair_pass --json`。若没有安装本项目，先按 [README](../README.md) 设置 `PYTHONPATH`。
 
 | 路径 | 应当核对的内容 |

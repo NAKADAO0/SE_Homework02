@@ -16,6 +16,8 @@ from se02.comparison import LIMITS, comparison_report, run_parallel
 from se02.config import Settings
 from se02.domain import CodeArtifact, ExecutionEvent, Task, ValidationError
 from .designer import DecisionInbox, compile_preview, job_plan, normalize_graph
+from .errors import ApiError
+from .projects import ProjectJobs
 from .projection import completed_view, public_event
 from se02.providers import MockProvider
 from se02.providers.mock import SCENARIOS
@@ -51,10 +53,6 @@ def _shared_bytes(path):
         raise ValueError('artifact too large')
     return value
 
-class ApiError(Exception):
-    def __init__(self, status, message):
-        super().__init__(message)
-        self.status = status
 
 class JobManager:
     def __init__(self, *, root='runs/web', settings=None, provider_factory=None, registry=None):
@@ -72,6 +70,7 @@ class JobManager:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='se02-web')
         self._directory('ui_metadata').mkdir(parents=True, exist_ok=True)
         self._directory('artifacts').mkdir(parents=True, exist_ok=True)
+        self.projects = ProjectJobs(self._directory("projects"), self.settings)
         self._restore()
 
     def _directory(self, *parts):
@@ -215,6 +214,30 @@ class JobManager:
         except (ValidationError, TypeError, RecursionError) as error:
             message = str(error) if isinstance(error, ValidationError) else "无效的流程图。"
             raise ApiError(400, message) from None
+
+    def submit_project(self, body):
+        with self._lock:
+            if self._closed:
+                raise ApiError(503, "Worker closed")
+            if self._active:
+                raise ApiError(409, "已有工作流运行中，请在结束后提交。")
+            factory = self._factory
+            if factory is None and self._provider is not None:
+                factory = self._configured_provider
+            ident, execute = self.projects.prepare(body, factory)
+            self._active = True
+            self._executor.submit(self._run_project, execute)
+            return {"id": ident}
+
+    def _configured_provider(self):
+        return self._provider
+
+    def _run_project(self, execute):
+        try:
+            execute()
+        finally:
+            with self._lock:
+                self._active = False
 
     def submit(self, body):
         if isinstance(body, dict) and set(body) == {"decide", "ticket", "choice"}:

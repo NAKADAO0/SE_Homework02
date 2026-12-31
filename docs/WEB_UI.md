@@ -15,6 +15,12 @@ python -m se02.web --port 8763
 
 “功能验收”按左侧选中的版本展示结果，失败项排在前面，点开“查看原审查意见”可以核对静态结论。标题旁的徽标标注最新版本及验收结果。未配置用例时显示“功能未验证”。切换任务类型会清空编辑框，打开历史任务会恢复当时的用例。
 
+## 上传项目 ZIP
+
+点击“上传项目 ZIP”或直接打开[项目工作台](http://127.0.0.1:8763/project)。上传只在本机预览。确认所选文件和可新增路径后，点击“开始协作”才会发起在线请求。可按文件切换差异、修改前与修改后，复审通过后下载完整 ZIP。选择“运行离线样例”可以不配置密钥体验四个角色。详见[项目步骤与接口](PROJECTS.md)。
+
+以下编排、验收、对照和恢复操作使用单文件工作台。
+
 ## 离线演示
 
 选择“修复后通过”，保留两次修复上限。点击“运行示例”后，编码、初审、修复和复审会各执行一次。固定响应只用于演示控制流程。查看 v1 与 v2 的逐行差异，核对问题 `EMPTY_SUM`、修复说明和 v2 审查结果。角色消息记录任务、代码、报告和修复产物的去向，事件记录显示节点状态和跳过原因。
@@ -61,7 +67,7 @@ python -m se02.web --port 8763
 
 ## 本机接口
 
-写请求需要同源的 `Origin`、`Content-Type: application/json` 和 `X-SE02-Request: 1`。单个请求体最多 256 KiB。
+写请求需要同源的 `Origin`、`Content-Type: application/json` 和 `X-SE02-Request: 1`。单文件接口的请求体最多 256 KiB。项目 ZIP 预览和提交的请求体最多 28 MiB。
 
 | 路径 | 用途 |
 | --- | --- |
@@ -80,6 +86,6 @@ python -m se02.web --port 8763
 
 将 `{"template":{"entry":"task","analyst":"after","limit":1,"rule":"ask"}}` 送至 `/api/plan`。把响应中的 `graph` 放入运行请求的同名字段，可用 `change_request` 提供初稿后的补充要求。等待选择时，向 `/api/runs` 单独提交 `{"decide":"任务 ID","ticket":"当前确认凭据","choice":"repair"}` 或将 `choice` 设为 `manual`。确认凭据只在当前服务进程的当轮有效。
 
-Web 任务索引位于 `runs/web/ui_metadata`，工作流原始目录位于 `runs/web/artifacts/<任务 ID>/<运行 ID>`。可用 [inspect](CLI_GUIDE.md) 对后者做独立复核。HTTP 接口仅供本机使用，未设置身份认证。
+单文件 Web 任务索引位于 `runs/web/ui_metadata`，工作流原始目录位于 `runs/web/artifacts/<任务 ID>/<运行 ID>`。可用 [inspect](CLI_GUIDE.md) 对后者做独立复核。HTTP 接口仅供本机使用，未设置身份认证。
 
 任务和上传请求可选布尔字段 `with_analyst`。上传且开启时还须提供 `task`。恢复操作向 `/api/runs` 单独提交 `{"resume":"原网页记录的ID"}`。只允许恢复 `can_resume` 为真的记录，不能同时修改任务、模型模式或修复次数。
