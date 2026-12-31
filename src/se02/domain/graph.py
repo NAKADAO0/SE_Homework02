@@ -1,6 +1,7 @@
 """A small typed graph for review. Positions are presentation only, edges drive execution."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import re
 from typing import TYPE_CHECKING, Literal
 
 from .base import Contract
@@ -65,6 +66,17 @@ class Edge(Contract):
     target: Node
 
 
+_RESERVED = {"user", "workflow", "start", "analyst", "coder", "upload", "reviewer", "router",
+             "fixer", "done", "manual", "code", "findings", "acceptance", "criteria", "task"}
+
+
+def validate_parallel(roles: tuple[str, ...]) -> None:
+    if len(roles) > 4 or len(set(roles)) != len(roles):
+        raise ValidationError("最多可并行接入四个不同的核对角色。")
+    if any(not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", role) or role in _RESERVED for role in roles):
+        raise ValidationError("核对角色标识无效或已占用。")
+
+
 @dataclass(frozen=True, kw_only=True)
 class FlowGraph(Contract):
     version: Literal[1]
@@ -72,6 +84,7 @@ class FlowGraph(Contract):
     edges: tuple[Edge, ...]
     max_repairs: Literal[0, 1, 2]
     rule: Rule
+    parallel_agents: tuple[str, ...] = field(default=(), metadata={"omit_default": True})
 
     def target(self, source, port="next"):
         for edge in self.edges:
@@ -108,6 +121,7 @@ class FlowGraph(Contract):
         return len(self.intro) - int(self.entry == "upload") + 1 + self.max_repairs * 2
 
     def validate(self):
+        validate_parallel(self.parallel_agents)
         names = {node.id for node in self.nodes}
         if len(names) != len(self.nodes):
             raise ValidationError("每种节点只能放置一个。")
@@ -177,7 +191,7 @@ class FlowGraph(Contract):
         return Route(target=self.target(exit_node, "repair" if repair else "manual"), reason=reason)
 
 
-def template(*, entry="task", analyst="before", limit=1, rule="always") -> FlowGraph:
+def template(*, entry="task", analyst="before", limit=1, rule="always", parallel_agents=()) -> FlowGraph:
     """Canonical positions for a new canvas. User coordinates survive round trips unchanged."""
     if entry not in ("task", "upload") or analyst not in ("before", "after", "off"):
         raise ValidationError("未知的初稿来源或分析顺序。")
@@ -198,4 +212,5 @@ def template(*, entry="task", analyst="before", limit=1, rule="always") -> FlowG
                   Edge(source="router", port="manual", target="manual"),
                   Edge(source="fixer", port="next", target="reviewer")]
     nodes = tuple(GraphNode(id=name, x=x, y=y) for name, (x, y) in positions.items())
-    return FlowGraph(version=1, nodes=nodes, edges=tuple(edges), max_repairs=limit, rule=rule)
+    return FlowGraph(version=1, nodes=nodes, edges=tuple(edges), max_repairs=limit, rule=rule,
+                     parallel_agents=parallel_agents)
