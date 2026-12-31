@@ -51,7 +51,8 @@ def job_plan(job, credential=None):
     plan = RunPlan(entry="upload" if "uploaded_source" in job else "task",
                    max_repairs=job["max_repairs"], with_analyst=job.get("with_analyst", False),
                    graph=graph, amended="change_request" in job,
-                   suite_sha256=suite.digest() if suite else None)
+                   suite_sha256=suite.digest() if suite else None,
+                   acceptance_engine=job.get("acceptance_engine", "bounded-python-v1"))
     if plan.amended:
         change = job["change_request"]
         if job["mode"] != "http" or not isinstance(change, str) or not change.strip():

@@ -20,6 +20,7 @@ class NodeRunner:
     journal: RunJournal
     criteria: AcceptancePlan | None = None
     suite: Suite | None = None
+    acceptance_engine: str = "bounded-python-v2"
     reused: Mapping[str, AgentOutput] = field(default_factory=dict)
 
     @overload
@@ -78,20 +79,21 @@ class NodeRunner:
         self.journal.send("workflow", receiver, "task", self.journal.task_ref)
         self.journal.send(step.sender, receiver, "code", self.journal.code_ref)
 
-    def review(self, step: ReviewRound, code: CodeArtifact) -> tuple[ReviewReport, bool]:
+    def review(self, step: ReviewRound, code: CodeArtifact) -> tuple[ReviewReport, Evidence | None]:
         self.journal.select(step.review_node)
         self._deliver("reviewer", step, code)
         report = self._invoke("reviewer", AgentInput(task=self.task, code=code))
         if self.criteria is not None:
             # The workflow binds the report to exactly what was sent, independently of model output.
             report = replace(report, criteria_sha256=self.criteria.digest())
-        evidence = Evidence.collect(code, self.suite, report) if self.suite else None
+        evidence = (Evidence.collect(code, self.suite, report, engine=self.acceptance_engine)
+                    if self.suite else None)
         if evidence is not None:
             report = evidence.decision()
         self.journal.save_review(report, code, step.version - 1, evidence=evidence)
         verdict = "审查通过" if report.verdict == "pass" else f"审查未通过（发现 {len(report.issues)} 项问题）"
         self.journal.complete(code.version, f"本次审查结论【{verdict}】：{report.summary}")
-        return report, evidence is not None and evidence.status != "passed"
+        return report, evidence
 
     def repair(self, step: ReviewRound, code: CodeArtifact, report: ReviewReport) -> CodeArtifact:
         if step.repair_node is None or step.decide(report) != "repair":

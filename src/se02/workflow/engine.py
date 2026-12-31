@@ -69,6 +69,7 @@ class Workflow:
         plan = RunPlan(entry="upload" if initial_code is not None else "task",
                        max_repairs=config.max_repairs, review_checks=self._checks,
                        suite_sha256=acceptance.digest() if acceptance else None,
+                       acceptance_engine="bounded-python-v2" if acceptance else "bounded-python-v1",
                        with_analyst=config.with_analyst, graph=config.graph, amended=change_request is not None)
         updated_task = task.amended(change_request) if change_request is not None else None
         return self._execute(task, plan, initial_code, updated_task=updated_task, suite=acceptance)
@@ -96,7 +97,8 @@ class Workflow:
                  suite: Suite | None = None) -> RunResult:
         # Creation errors propagate. No run exists yet to receive a failed snapshot.
         journal = RunJournal(ArtifactStore.create(self.root), self.on_event)
-        runner = NodeRunner(task, dict(self.agents), journal, reused=reused or {}, suite=suite)
+        runner = NodeRunner(task, dict(self.agents), journal, reused=reused or {}, suite=suite,
+                            acceptance_engine=plan.acceptance_engine)
         try:
             journal.prepare(task, plan, resumed_from=resumed_from, reused_nodes=tuple(runner.reused),
                             updated_task=updated_task, suite=suite)
@@ -108,22 +110,23 @@ class Workflow:
                     runner = runner.analyze()
                 else:
                     code = runner.initial(initial_code)
-            previous = None
+            previous = prior_evidence = None
             for step in plan.rounds():
-                report, behavior_failed = runner.review(step, code)
+                report, evidence = runner.review(step, code)
                 action = step.decide(report)
                 if plan.graph:
-                    route = (routes or {}).get(step.review_node) or plan.graph.route(
-                        report, previous, behavior_failed=behavior_failed)
+                    routing = dict(behavior_failed=bool(evidence and evidence.status != "passed"),
+                                   behavior_change=evidence.change_since(prior_evidence) if evidence else None)
+                    route = (routes or {}).get(step.review_node) or plan.graph.route(report, previous, **routing)
                     if route is None:
                         # Without an interactive handler, never assume consent to another model call.
                         choice = self.decide(report, code) if self.decide else "manual"
-                        route = plan.graph.route(report, previous, choice=choice, behavior_failed=behavior_failed)
+                        route = plan.graph.route(report, previous, choice=choice, **routing)
                         if route is None:
                             raise ValidationError("A decision is required to continue")
                     journal.route(step.version, route)
                     action = route.action
-                previous = report
+                previous, prior_evidence = report, evidence
                 if action == "repair":
                     code = runner.repair(step, code, report)
                     continue

@@ -13,8 +13,9 @@ Node = Literal["start", "analyst", "coder", "upload", "reviewer", "router", "fix
 Port = Literal["next", "pass", "fail", "repair", "manual"]
 Rule = Literal["always", "major", "blocker", "unmet", "progress", "ask"]
 Choice = Literal["repair", "manual", "timeout"]
+BehaviorChange = Literal["improved", "changed", "regressed", "stalled"]
 Reason = Literal["passed", "budget", "automatic", "matched", "unmatched", "repeated",
-                 "approved", "declined", "timeout"]
+                 "approved", "declined", "timeout", "improved", "changed", "regressed", "stalled"]
 MESSAGES = {
     "passed": "审查通过，交付已核验的终稿。",
     "budget": "没有剩余修复次数，转人工处理。",
@@ -22,6 +23,10 @@ MESSAGES = {
     "matched": "符合自动修复条件，交给修复角色。",
     "unmatched": "未达到自动修复条件，转人工处理。",
     "repeated": "相同问题编号再次出现，停止重复修复。",
+    "improved": "失败用例减少或求值障碍减轻，继续修复剩余问题。",
+    "changed": "失败数量相同，但涉及的用例或失败类别已改变，继续修复。",
+    "regressed": "失败用例增多或求值障碍加重，转人工处理。",
+    "stalled": "失败用例及其类别均未变化，停止重复修复。",
     "approved": "已确认继续修复，修复后必须复审。",
     "declined": "已选择转人工处理，不再请求模型。",
     "timeout": "等待确认超时，转人工处理。",
@@ -133,7 +138,8 @@ class FlowGraph(Contract):
             raise ValidationError("检查审查和分流出口。通过才能交付，退回后转人工或修复，修复后必须复审。")
 
     def route(self, report: "ReviewReport", previous: "ReviewReport | None" = None, *,
-              choice: Choice | None = None, behavior_failed: bool = False) -> Route | None:
+              choice: Choice | None = None, behavior_failed: bool = False,
+              behavior_change: BehaviorChange | None = None) -> Route | None:
         """Resolve a real verdict. Only an eligible human gate may consume a new choice."""
         passed = report.verdict == "pass"
         exhausted = report.artifact_version > self.max_repairs
@@ -151,6 +157,9 @@ class FlowGraph(Contract):
                 return None
             reason = {"repair": "approved", "manual": "declined", "timeout": "timeout"}[choice]
             repair = choice == "repair"
+        elif self.rule == "progress" and previous is not None and behavior_change is not None:
+            reason = behavior_change
+            repair = reason in ("improved", "changed")
         elif self.rule == "progress":
             before = {item.issue_id for item in previous.issues} if previous else set()
             repair = before != {item.issue_id for item in report.issues}

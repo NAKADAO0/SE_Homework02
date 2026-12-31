@@ -52,7 +52,8 @@ def _observations(reader, ref, suite, artifact, criteria, report):
     evidence.reviewer.validate_criteria(artifact, criteria)
     if criteria and evidence.reviewer.criteria_sha256 != criteria.digest():
         raise ValidationError("reviewer lacks the original criteria digest")
-    if evidence != Evidence.collect(artifact, suite, evidence.reviewer) or evidence.decision() != report:
+    expected = Evidence.collect(artifact, suite, evidence.reviewer, engine=evidence.engine)
+    if evidence != expected or evidence.decision() != report:
         raise ValidationError("Independent results do not match the saved function and cases")
     return evidence
 
@@ -185,6 +186,8 @@ def _load(directory: str | Path, *, recovery: bool) -> RunArchive:
             state.status in {"failed", "running"} and state.current_node in {"setup", *plan.intro}):
         raise ValidationError("missing acceptance plan")
     versions, reports, fixes, evidence = _outputs(reader, state, criteria, late, suite)
+    if plan and any(item.engine != plan.acceptance_engine for item in evidence):
+        raise ValidationError("Acceptance engine differs from the frozen run plan")
     if plan and plan.with_analyst and criteria is None and (reports or (versions and not late)):
         raise ValidationError("missing analysis before a dependent step")
     if late and criteria and not versions:

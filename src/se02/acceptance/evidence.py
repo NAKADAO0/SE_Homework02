@@ -6,6 +6,7 @@ from typing import Literal
 
 from se02.domain import CodeArtifact, ReviewIssue, ReviewReport
 from se02.domain.base import Contract
+from se02.domain.graph import BehaviorChange
 from . import CaseResult, Suite, evaluate
 
 _REASONS = {
@@ -21,13 +22,14 @@ class Evidence(Contract):
     source_sha256: str
     suite_sha256: str
     results: tuple[CaseResult, ...]
-    engine: Literal["bounded-python-v1"] = "bounded-python-v1"
+    engine: Literal["bounded-python-v1", "bounded-python-v2"] = "bounded-python-v2"
 
     @classmethod
-    def collect(cls, code: CodeArtifact, suite: Suite, reviewer: ReviewReport) -> "Evidence":
+    def collect(cls, code: CodeArtifact, suite: Suite, reviewer: ReviewReport, *,
+                engine="bounded-python-v2") -> "Evidence":
         reviewer.validate_for(code)
         return cls(reviewer=reviewer, source_sha256=sha256(code.source.encode("utf-8")).hexdigest(),
-                   suite_sha256=suite.digest(), results=evaluate(code.source, suite))
+                   suite_sha256=suite.digest(), results=evaluate(code.source, suite), engine=engine)
 
     @property
     def passed(self) -> int:
@@ -38,6 +40,32 @@ class Evidence(Contract):
         if any(case.status in {"failed", "error"} for case in self.results):
             return "failed"
         return "passed" if self.passed == len(self.results) else "blocked"
+
+    def change_since(self, prior: "Evidence | None") -> BehaviorChange | None:
+        """Compare local evidence before considering model issue IDs. Never expose private cases."""
+        if prior is None or self.engine == "bounded-python-v1":
+            return None
+        if prior.suite_sha256 != self.suite_sha256 or prior.engine != self.engine:
+            raise ValueError("Cannot compare observations from different acceptance settings")
+        if prior.status == self.status == "passed":
+            return None
+
+        def failures(results):
+            return {r.case_id: (r.status, r.reason) for r in results if r.status != "passed"}
+
+        before, now = failures(prior.results), failures(self.results)
+        if before == now:
+            return "stalled"
+
+        def obstacles(items):
+            # Prefer fewer failures, then fewer blocked cases and runtime errors.
+            statuses = [status for status, _ in items.values()]
+            return len(items), statuses.count("blocked"), statuses.count("error")
+
+        old, new = obstacles(before), obstacles(now)
+        if new == old:
+            return "changed"
+        return "improved" if new < old else "regressed"
 
     def decision(self) -> ReviewReport:
         """Only aggregate failure categories can reach a fixer. Keep private cases local."""

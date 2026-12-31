@@ -117,7 +117,8 @@ class JobManager:
                 required = {'id','title','task','mode','scenario','status','created_at','repair_count','current_node','core_run_id','error','result','max_repairs'}
                 if not isinstance(job, dict) or type(job.get("with_analyst", False)) is not bool:
                     continue
-                names = set(job) - {"with_analyst", "recovery", "comparison", "graph", "change_request", "acceptance"}
+                names = set(job) - {"with_analyst", "recovery", "comparison", "graph", "change_request",
+                                    "acceptance", "acceptance_engine"}
                 if "comparison" in job and (
                     not isinstance(job["comparison"], str) or not ID.fullmatch(job["comparison"])
                     or job.get("mode") != "mock" or job.get("task") != DEMO_TASK or "with_analyst" not in job
@@ -278,6 +279,8 @@ class JobManager:
         for key in ("graph", "change_request", "acceptance"):
             if key in body:
                 job[key] = body[key]
+        if "acceptance" in job:
+            job["acceptance_engine"] = "bounded-python-v2"
         try:
             job_plan(job, self._secret)
         except ValidationError as error:
