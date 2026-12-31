@@ -37,10 +37,12 @@ def completed_view(folder, job):
     uploaded = "uploaded_source" in job
     if record.metadata:
         plan = record.metadata.plan
-        if plan.max_repairs != job["max_repairs"] or (plan.entry == "upload") != uploaded:
+        if (plan.max_repairs != job["max_repairs"] or (plan.entry == "upload") != uploaded
+                or plan.with_analyst != job.get("with_analyst", False)):
             raise ValidationError("Stored plan does not match job")
     if record.versions:
-        if (record.events[0].node == "upload") != uploaded:
+        first = next(event.node for event in record.events if event.node != "analyst")
+        if (first == "upload") != uploaded:
             raise ValidationError("Entry and event history differ")
         if uploaded and record.versions[0].source != job["uploaded_source"]:
             raise ValidationError("Uploaded bytes differ from the original version")
@@ -49,6 +51,7 @@ def completed_view(folder, job):
     current = reviews[-1] if reviews and len(reviews) == len(record.versions) else None
     return {
         "inspection": summary,
+        "criteria": record.criteria.to_dict() if record.criteria else None,
         "plan": summary["plan"],
         "workflow_version": summary["workflow_version"],
         "versions": [{"version": code.version, "source": code.source} for code in record.versions],

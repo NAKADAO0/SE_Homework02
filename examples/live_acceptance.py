@@ -42,7 +42,7 @@ def run(args) -> int:
     agents = {"coder": KnownDefectCoder()} if args.inject_defect else None
     started = perf_counter()
     workflow = Workflow(provider, root=settings.output_dir, agents=agents)
-    result = workflow.run(task, WorkflowConfig(max_repairs=settings.max_repairs))
+    result = workflow.run(task, WorkflowConfig(max_repairs=settings.max_repairs, with_analyst=args.with_analyst))
     metadata = {
         "kind": "external-model-acceptance",
         "service_url": provider.base_url,
@@ -72,6 +72,7 @@ def run(args) -> int:
 
 def main(argv=None) -> int:
     parser = CliParser(description=__doc__)
+    parser.add_argument("--with-analyst", action="store_true", help="plan and trace acceptance cases")
     parser.add_argument("--config", type=Path, help="TOML file with the same settings as se02 run")
     parser.add_argument("--task", type=Path, default=Path(__file__).parent / "tasks/sum.txt")
     parser.add_argument("--inject-defect", action="store_true", help="use the known empty-sum bug as v1")

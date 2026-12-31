@@ -1,4 +1,4 @@
-"""Command line delivery for the persisted three-role workflow."""
+"""Command line entry points for the persisted review workflow."""
 
 import argparse
 import json
@@ -34,6 +34,8 @@ def parser() -> CliParser:
             sub.add_argument('--source', type=Path, help='UTF-8 Python submission to review as version 1')
             sub.add_argument('--check-syntax', action='store_true',
                              help='check Python syntax before each review without executing the source')
+        sub.add_argument('--with-analyst', action='store_true',
+                         help='derive acceptance cases before coding and trace them in every review')
         sub.add_argument('--config', help='TOML configuration file')
         sub.add_argument('--provider', choices=('http', 'mock'), default='mock' if command == 'demo' else None)
         sub.add_argument('--scenario', choices=('direct_pass', 'repair_pass', 'always_reject', 'call_failure'), default='direct_pass')
@@ -148,7 +150,8 @@ def _run(args, safe) -> int:
 
     checks = (check_python_syntax,) if args.command == 'run' and args.check_syntax else ()
     result = Workflow(provider, root=config.output_dir, on_event=progress, review_checks=checks).run(
-        task, WorkflowConfig(max_repairs=config.max_repairs), initial_code=initial_code)
+        task, WorkflowConfig(max_repairs=config.max_repairs, with_analyst=args.with_analyst),
+        initial_code=initial_code)
     return _show_result(result, args, safe)
 
 

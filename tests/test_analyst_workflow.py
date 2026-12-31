@@ -115,6 +115,23 @@ class AnalystWorkflowTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             inspect_run(self.directory)
 
+    def test_demo_cli_and_inspect_show_the_source_of_the_decision(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from se02.cli import main
+
+        response = StringIO()
+        with redirect_stdout(response):
+            status = main(["demo", "--scenario", "repair_pass", "--with-analyst",
+                           "--quiet", "--output-dir", str(self.root), "--json"])
+        self.assertEqual(status, 0)
+        data = json.loads(response.getvalue())
+        report = StringIO()
+        with redirect_stdout(report):
+            self.assertEqual(main(["inspect", data["run_dir"]]), 0)
+        self.assertIn("EMPTY=missed", report.getvalue())
+        self.assertIn("EMPTY=met", report.getvalue())
+
     def test_analyst_option_rejects_non_boolean_values(self):
         with self.assertRaises(ValidationError):
             WorkflowConfig(with_analyst=1)

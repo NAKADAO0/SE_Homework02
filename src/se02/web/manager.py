@@ -111,7 +111,10 @@ class JobManager:
             try:
                 job = self._read_json(self._directory('ui_metadata', path.name))
                 required = {'id','title','task','mode','scenario','status','created_at','repair_count','current_node','core_run_id','error','result','max_repairs'}
-                if not isinstance(job,dict) or set(job) not in (required, required | {'filename','uploaded_source'}) or job['id'] != path.stem:
+                if not isinstance(job, dict) or type(job.get("with_analyst", False)) is not bool:
+                    continue
+                names = set(job) - {"with_analyst"}
+                if names not in (required, required | {"filename", "uploaded_source"}) or job["id"] != path.stem:
                     continue
                 if job['mode'] not in ('http','mock') or job['scenario'] not in SCENARIOS or job['status'] not in TERMINAL | {'pending','running'}:
                     continue
@@ -140,8 +143,12 @@ class JobManager:
                 for j in sorted(self._jobs.values(), key=lambda j:j['created_at'], reverse=True)]}
 
     def submit(self, body):
-        if not isinstance(body,dict) or set(body) - {'task','mode','scenario','max_repairs','filename','source'}:
+        allowed = {"task", "mode", "scenario", "max_repairs", "filename", "source", "with_analyst"}
+        if not isinstance(body, dict) or set(body) - allowed:
             raise ApiError(400,'Unknown request fields or invalid JSON object')
+        with_analyst = body.get("with_analyst", False)
+        if type(with_analyst) is not bool:
+            raise ApiError(400, "with_analyst must be a boolean")
         uploaded = 'filename' in body or 'source' in body
         if uploaded:
             filename, source = body.get('filename'), body.get('source')
@@ -149,13 +156,21 @@ class JobManager:
                     or filename in ('.py','..py') or not isinstance(source,str) or not source.strip()
                     or len(source.encode('utf-8',errors='replace')) > 32768):
                 raise ApiError(400,'Upload a nonempty UTF-8 .py file of at most 32 KiB')
-            if body.get('mode','http') != 'http' or 'scenario' in body or 'task' in body:
+            if body.get("mode", "http") != "http" or "scenario" in body or ("task" in body and not with_analyst):
                 raise ApiError(400,'Uploaded files use the CLI HTTP model configuration only')
             try:
                 check_input(source, self._secret, "File")
+                check_input(filename, self._secret, "Filename")
             except ValidationError as error:
                 raise ApiError(400, str(error)) from None
-            body = dict(body, mode='http', task='审查上传的 Python 文件 '+filename+'，重点检查核心逻辑与关键边界缺陷（如除零异常 ZeroDivisionError、空输入等），每次审查完后用中文给出本次审查结论；修复时遵循最小改动原则，保持代码简洁直观，保留原有功能和公开接口。')
+            if with_analyst:
+                task = body.get("task")
+                if not isinstance(task, str) or not task.strip():
+                    raise ApiError(400, "Describe the expected function and behavior for the analyst")
+            else:
+                task = (f"审查上传的 Python 文件 {filename}。核对核心逻辑、边界条件和运行时异常。"
+                        "用中文给出有依据的结论，修复时保留原有功能及公开接口。")
+            body = dict(body, mode="http", task=task)
         mode, scenario = body.get('mode','mock'), body.get('scenario','direct_pass')
         repairs = body.get('max_repairs', self.settings.max_repairs)
         if not isinstance(mode,str) or not isinstance(scenario,str) or mode not in ('mock','http') or scenario not in SCENARIOS or type(repairs) is not int or not 0 <= repairs <= 2:
@@ -178,6 +193,8 @@ class JobManager:
             job = {'id':identifier,'title':description.strip().splitlines()[0][:80],'task':description,'mode':mode,
                 'scenario':scenario,'status':'pending','created_at':datetime.now(timezone.utc).isoformat(),
                 'repair_count':0,'current_node':None,'core_run_id':None,'error':None,'result':None,'max_repairs':repairs}
+            if with_analyst:
+                job["with_analyst"] = True
             if uploaded:
                 job.update(title=filename, filename=filename, uploaded_source=source)
             try:
@@ -203,7 +220,8 @@ class JobManager:
                         job['repair_count'] = max(job['repair_count'],int(event.node.split('_')[1]))
                     self._save(job)
             result = Workflow(provider, root=self._directory('artifacts',identifier), on_event=event_callback).run(
-                Task(task_id=identifier, description=job['task']), WorkflowConfig(max_repairs=job['max_repairs']),
+                Task(task_id=identifier, description=job["task"]),
+                WorkflowConfig(max_repairs=job["max_repairs"], with_analyst=job.get("with_analyst", False)),
                 initial_code=CodeArtifact(artifact_id='upload-'+identifier,version=1,source=job['uploaded_source'],
                     explanation='Original uploaded Python source') if 'uploaded_source' in job else None)
             with self._lock:
@@ -257,7 +275,8 @@ class JobManager:
         keys = ("id", "title", "task", "mode", "scenario", "status", "created_at",
                 "repair_count", "max_repairs", "current_node", "error", "result")
         snapshot = {key: job[key] for key in keys}
-        snapshot.update(plan=None, workflow_version=None, filename=job.get("filename"),
+        snapshot.update(with_analyst=job.get("with_analyst", False), criteria=None,
+                        plan=None, workflow_version=None, filename=job.get("filename"),
                         inspection=None, events=[], versions=[], reviews=[], review=None,
                         messages=[], fixes=[], diff="")
         if job["status"] == "failed" and job["result"] is None and job["error"] == INTERRUPTED:

@@ -1,4 +1,4 @@
-"""Run the bounded three-agent workflow using only a fixed offline sum fixture."""
+"""Run a bounded offline review of the sum fixture with optional requirements analysis."""
 
 import argparse
 import json
@@ -12,6 +12,7 @@ from se02.workflow import Workflow, WorkflowConfig
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--with-analyst", action="store_true", help="plan and trace acceptance cases")
     parser.add_argument("--root", type=Path, default=Path("runs"))
     parser.add_argument("--scenario", default="repair_pass",
                         choices=("direct_pass", "repair_pass", "always_reject", "call_failure"))
@@ -20,7 +21,7 @@ def main() -> int:
     try:
         result = Workflow(MockProvider(args.scenario), root=args.root).run(
             Task(task_id="sum-demo", description="实现 total(values)，返回列表之和，空列表返回 0。"),
-            WorkflowConfig(max_repairs=args.max_repairs),
+            WorkflowConfig(max_repairs=args.max_repairs, with_analyst=args.with_analyst),
         )
     except DomainError as exc:
         print(f"Cannot start workflow: {exc}", file=sys.stderr)

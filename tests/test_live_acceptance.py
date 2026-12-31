@@ -67,6 +67,19 @@ class LiveAcceptanceTests(unittest.TestCase):
             if path.is_file():
                 self.assertNotIn(CREDENTIAL.encode(), path.read_bytes())
 
+    def test_http_planning_sends_the_same_criteria_to_each_downstream_role(self):
+        with http_service(responder=respond) as (base, requests):
+            result = self.invoke("--with-analyst", "--evidence", "planned", SE02_BASE_URL=base,
+                                 SE02_API_KEY=CREDENTIAL, SE02_MODEL="fixture")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        contexts = [json.loads(row["body"]["messages"][1]["content"]) for row in requests]
+        self.assertEqual([x["role"] for x in contexts], ["analyst", "coder", "reviewer", "fixer", "reviewer"])
+        self.assertNotIn("criteria", contexts[0])
+        criteria = json.loads((self.root / "planned/criteria.json").read_text("utf-8"))
+        self.assertTrue(all(x["criteria"] == criteria for x in contexts[1:]))
+        self.assertTrue((self.root / "planned/acceptance.json").is_file())
+        self.assertEqual(contexts[3]["review"]["assessments"][1]["issue_id"], "EMPTY_SUM")
+
     def test_injected_defect_skips_model_generation_and_respects_zero_budget(self):
         with http_service(responder=respond) as (base, requests):
             result = self.invoke("--inject-defect", SE02_BASE_URL=base, SE02_API_KEY=CREDENTIAL,
