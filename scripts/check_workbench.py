@@ -99,6 +99,31 @@ def check_upload(page, root):
     assert next(root.glob("artifacts/*/*/code/v1.py")).read_bytes() == raw
 
 
+def check_blocked_upload(page, url):
+    page.goto(url)
+    page.locator("#use-file").click()
+    if page.locator("#clear-flow").is_visible():
+        page.locator("#clear-flow").click()
+    if page.locator("#with-analyst").is_checked():
+        page.locator("#with-analyst").uncheck()
+    page.locator("#max-repairs").select_option("0")
+    src = b"def total(values):\n    slots = [0] * len(values)\n    return sum(values)\n"
+    page.locator("#source-file").set_input_files(
+        dict(name="slots.py", mimeType="text/x-python", buffer=src))
+    if not page.locator("#case-spec").is_visible():
+        page.locator("#open-cases").click()
+    page.locator("#case-spec").fill('{"function":"total","cases":[{"id":"empty","args":[[]],"expected":0}]}')
+    page.locator("#send-task").click()
+    expect(page.locator("#status")).to_have_text("待人工处理")
+    page.locator("[data-pane=behavior]").click()
+    expect(page.locator("#download")).to_be_disabled()
+    expect(page.locator("#detail")).to_contain_text("append")
+    page.locator("#detail").get_by_role("button", name="第 2 行").click()
+    expect(page.locator("#code .focused")).to_contain_text("slots")
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
 def check_analyst(page, *, upload):
     page.set_viewport_size({"width": 1360, "height": 920})
     send = page.locator("#send-task")
@@ -466,6 +491,8 @@ def run(browser, upload):
                 check_blank_canvas(page)
                 check_behavior(page, url)
                 check_parallel(page, url)
+            else:
+                check_blocked_upload(page, url)
             assert not errors, errors
         finally:
             page.close()

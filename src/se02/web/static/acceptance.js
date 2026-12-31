@@ -1,6 +1,6 @@
 "use strict";
 
-function createCaseEditor({$, el, entry, changed, busy, showError}) {
+function createCaseEditor({$, el, entry, changed, busy, showError, focusEvidence}) {
   const panel = $("case-editor");
   const spec = $("case-spec");
   const active = () => Boolean(spec.value.trim());
@@ -67,6 +67,14 @@ function createCaseEditor({$, el, entry, changed, busy, showError}) {
       item.passed + "/" + item.total + " 通过", colors[item.status]);
     const original = item.reviewer_verdict === "pass" ? "原审查通过" : "原审查退回";
     header.append(el("p","minor", original + " · " + labels[item.status] + " · 本机受限求值"));
+    for (const hint of item.guidance ?? []) {
+      const row = el("p", "case-guidance");
+      const link = el("button", "branch-line", "第 " + hint.line + " 行");
+      link.type = "button";
+      link.onclick = () => focusEvidence(version, hint.line);
+      row.append("建议检查 ", link, " " + hint.message);
+      header.append(row);
+    }
     const review = el("details");
     review.append(el("summary","","查看原审查意见"), el("p","",item.reviewer_summary));
     header.append(review);
