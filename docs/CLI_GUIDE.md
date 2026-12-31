@@ -1,6 +1,6 @@
 # 命令行使用说明
 
-需要 Python 3.11 或以上版本。PowerShell 设置 `$env:PYTHONPATH = (Resolve-Path .\src).Path`。Linux 和 macOS 设置 `export PYTHONPATH=src`。运行程序和测试只用标准库。
+需要 Python 3.11 或以上版本。PowerShell 设置 `$env:PYTHONPATH = (Resolve-Path .\src).Path`。Linux 和 macOS 设置 `export PYTHONPATH=src`。运行程序和单元测试只用标准库。可选的浏览器验收需要 Playwright。
 
 ## 不调用外部服务
 
@@ -23,6 +23,22 @@ python -m se02 acm-review --source src/se02/examples/cses1643_v1.py
 | 3 | 修复预算耗尽，需人工处理 |
 
 `--json` 将结果输出到标准输出。进度使用标准错误流，添加 `--quiet` 可隐藏进度。用 `run_dir` 与 `final_code_ref` 拼接最终源码路径，并查看 `final_review_ref` 的版本和结论。
+
+## 复核一次已完成的运行
+
+在 PowerShell 中用同一份记录生成两种报告。
+
+```powershell
+$run = python -m se02 demo --scenario repair_pass --quiet --json | ConvertFrom-Json
+python -m se02 inspect $run.run_dir
+python -m se02 inspect $run.run_dir --json
+```
+
+`inspect` 读取保存的目录，不加载模型设置，不调用角色，不执行已保存的源码。目录名应保留原始运行 ID。摘要列出每版源码的 SHA-256、对应审查结论、问题 ID、修复针对的问题、节点耗时、消息数与服务请求尝试次数。摘要省略题面、源码正文和原始错误文本。
+
+上例应有 11 条消息。v1 被退回，v2 针对 `EMPTY_SUM` 修改并通过复审。`addressed_ids` 只说明修复针对的问题，是否通过要看新一版的 `verdict`。
+
+检查器的退出码与工作流本身分开。记录相互一致时返回 0，原始运行仍可能显示 `failed` 或 `needs_attention`。目录缺失、执行尚未结束、记录截断或版本关系矛盾时返回 2。旧记录缺少的版本和预算会留空。
 
 ## 运行自己的任务
 
