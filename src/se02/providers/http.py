@@ -12,7 +12,7 @@ from se02 import __version__
 from se02.config import Settings
 from se02.domain import ProviderError, ValidationError
 from se02.domain.models import ModelUsage
-from .base import ProviderRequest
+from .base import ProjectRequest, ProviderRequest
 from .telemetry import ProviderAttempt, emit_attempt
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -54,14 +54,17 @@ class HttpProvider:
     def __repr__(self):
         return f"HttpProvider(model={self.model!r}, timeout={self.timeout}, max_retries={self.max_retries})"
 
-    def complete(self, request: ProviderRequest) -> str:
-        if not isinstance(request, ProviderRequest):
-            raise ValidationError("expected ProviderRequest")
-        context = {"role": request.role, "task": request.task.to_dict(),
-                   "code": request.code.to_dict() if request.code is not None else None,
-                   "review": request.review.to_dict() if request.review is not None else None}
-        if request.criteria is not None:
-            context["criteria"] = request.criteria.to_dict()
+    def complete(self, request: ProviderRequest | ProjectRequest) -> str:
+        if isinstance(request, ProjectRequest):
+            context = {"role": request.role, "project": request.context}
+        elif isinstance(request, ProviderRequest):
+            context = {"role": request.role, "task": request.task.to_dict(),
+                       "code": request.code.to_dict() if request.code is not None else None,
+                       "review": request.review.to_dict() if request.review is not None else None}
+            if request.criteria is not None:
+                context["criteria"] = request.criteria.to_dict()
+        else:
+            raise ValidationError("expected ProviderRequest or ProjectRequest")
         body = {"model": self.model, "messages": [
             {"role": "system", "content": request.system_prompt or "Return one valid JSON object."},
             {"role": "user", "content": json.dumps(context, ensure_ascii=False, allow_nan=False)},
