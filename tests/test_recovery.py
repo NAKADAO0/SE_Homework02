@@ -24,7 +24,7 @@ class RecoveryTests(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
-        self.root = Path(work.name)
+        self.root = Path(work.name).resolve()
         self.provider = Mock(wraps=MockProvider("repair_pass"))
 
     def fail_repair(self, *, uploaded=False):
@@ -78,10 +78,12 @@ class RecoveryTests(unittest.TestCase):
     def test_corruption_stops_before_a_new_run_or_any_provider_call(self):
         folder = self.fail_repair()
         (folder / "code/v1.py").write_text("print('different')", encoding="utf-8")
+        before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
         with self.assertRaises(ValidationError):
             Workflow(self.provider, root=self.root).resume(folder)
         self.provider.complete.assert_not_called()
         self.assertEqual(list(self.root.iterdir()), [folder])
+        self.assertEqual(before, {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()})
 
     def test_retry_explicitly_selects_transport_and_revalidates_task_for_new_credential(self):
         folder = self.fail_repair()
