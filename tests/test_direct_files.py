@@ -5,12 +5,18 @@ from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.parse import quote
+from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
 from se02.config import Settings
+from se02.projects.archive import digest
 from se02.web.manager import ApiError, JobManager
+from se02.web.server import make_server
 
 
 def part(path, content):
@@ -128,3 +134,69 @@ class DirectSelectionTests(unittest.TestCase):
             self.manager.submit_project(self.request([part(".env", b"xyz")], [".env"]))
         self.assertEqual(self.jobs.history()["projects"], [])
         self.assertFalse(self.agent.seen)
+
+    def test_only_approved_files_can_be_downloaded_and_the_browser_gets_exact_bytes(self):
+        server = make_server("127.0.0.1", 0, self.manager)
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .03}, daemon=True)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+        origin = "http://127.0.0.1:" + str(server.server_port)
+
+        def fetch(path, body=None):
+            data = None if body is None else json.dumps(body).encode()
+            request = Request(origin + "/api/projects" + path, data=data,
+                              headers={"Origin": origin, "X-SE02-Request": "1", "Content-Type": "application/json"})
+            try:
+                with urlopen(request, timeout=5) as reply:
+                    payload = reply.read()
+                    if reply.headers.get_content_type() == "application/json":
+                        return json.loads(payload)
+                    return payload, reply.headers
+            except HTTPError as exc:
+                exc.close()
+                raise
+
+        parts = [FIRST, SECOND, part("assets/logo.bin", b"\x00\x01")]
+        preview = fetch("/preview", {"uploads": parts})
+        self.assertEqual(preview["source_kind"], "multiple")
+        result = fetch("", dict(uploads=parts, files=["计费.py", "ui.js"], task="翻倍", additions=[],
+                                max_repairs=1, sha256=preview["sha256"]))
+        self.manager.close()
+        prefix = "/" + result["id"]
+        self.assertEqual(fetch(prefix)["status"], "succeeded")
+        bundle, _ = fetch(prefix + "/download")
+        with ZipFile(BytesIO(bundle)) as archive:
+            for index, name in enumerate(("计费.py", "ui.js")):
+                data, headers = fetch(prefix + f"/files/{index}/download")
+                self.assertEqual(data, archive.read(name))
+                self.assertEqual(digest(data), headers["X-Content-SHA256"])
+                self.assertEqual(headers.get_content_type(), "application/octet-stream")
+                self.assertIn("filename*=UTF-8''" + quote(name), headers["Content-Disposition"])
+        for index in ("2", "-1", "ui.js", "../0"):
+            with self.assertRaises(HTTPError) as err:
+                fetch(prefix + f"/files/{index}/download")
+            self.assertEqual(err.exception.code, 404)
+        restored = JobManager(root=self.root)
+        self.addCleanup(restored.close)
+        name, data = restored.projects.download_file(result["id"], 0)
+        self.assertEqual((name, data[:3]), ("计费.py", b"\xef\xbb\xbf"))
+        (self.root / "projects" / result["id"] / "project.zip").write_bytes(b"other")
+        with self.assertRaises(HTTPError) as err:
+            fetch(prefix + "/files/0/download")
+        self.assertEqual(err.exception.code, 409)
+
+    def test_unapproved_or_unchanged_files_are_never_available_for_download(self):
+        from se02.projects.example import DEMO_FILES, DEMO_TASK, ExampleProvider, sample
+        manager = JobManager(root=self.root, provider_factory=ExampleProvider)
+        self.addCleanup(manager.close)
+        body = {"archive": b64encode(sample()).decode(), "filename": "old.zip", "sha256": digest(sample()),
+                "task": DEMO_TASK, "files": list(DEMO_FILES), "additions": [], "max_repairs": 0}
+        job = manager.submit_project(body)["id"]
+        manager.close()
+        self.assertEqual(manager.projects.snapshot(job)["status"], "needs_attention")
+        self.assertTrue(manager.projects.diff(job, 0)["rows"])
+        with self.assertRaises(ApiError) as err:
+            manager.projects.download_file(job, 0)
+        self.assertEqual(err.exception.status, 409)

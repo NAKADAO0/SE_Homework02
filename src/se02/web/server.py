@@ -4,9 +4,10 @@ import json
 from pathlib import Path
 import re
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from se02 import __version__
 from .manager import ApiError, ID, JobManager
+from se02.projects.archive import digest
 from se02.projects.example import DEMO_TASK, sample
 
 # A 32 KiB source file can grow sixfold through JSON escaping.
@@ -29,7 +30,7 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
         server_version = f'SE02LocalUI/{__version__}'
         def log_message(self, *args):
             pass
-        def _send(self, status, body, content_type='application/json; charset=utf-8', *, filename=None):
+        def _send(self, status, body, content_type='application/json; charset=utf-8', *, filename=None, source_name=None):
             self.send_response(status)
             self.send_header('Content-Type',content_type)
             self.send_header('Content-Length',str(len(body)))
@@ -37,7 +38,10 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
             self.send_header('X-Content-Type-Options','nosniff')
             self.send_header('Referrer-Policy','no-referrer')
             self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
-            if filename:
+            if source_name is not None:
+                self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(source_name, safe=""))
+                self.send_header("X-Content-SHA256", digest(body))
+            elif filename:
                 self.send_header('Content-Disposition',f'attachment; filename="{filename}"')
             self.end_headers()
             try:
@@ -87,12 +91,15 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
             if path == "/api/projects/sample.zip":
                 self._send(200, sample(), "application/zip", filename="shop.zip")
                 return
-            match = re.fullmatch(r"/api/projects/([a-f0-9]{32})(?:/(download|files/([0-9]{1,3})))?", path)
+            match = re.fullmatch(r"/api/projects/([a-f0-9]{32})(?:/(download|files/([0-9]{1,3})(/download)?))?", path)
             if not match:
                 raise ApiError(404, "项目记录不存在。")
-            ident, action, index = match.groups()
+            ident, action, index, single_download = match.groups()
             if action == "download":
                 self._send(200, jobs.download(ident), "application/zip", filename=f"project-{ident[:8]}.zip")
+            elif single_download:
+                filename, data = jobs.download_file(ident, int(index))
+                self._send(200, data, "application/octet-stream", source_name=filename)
             elif index is not None:
                 self._json(200, jobs.diff(ident, int(index)))
             else:
