@@ -2,7 +2,7 @@
 
 输入函数需求或上传 Python 文件，沿着工作流查看初稿、问题、修复和复审。默认由编码、审查和修复三个 Agent 协作。加入需求分析 Agent 后，可以先明确验收标准，也可以先写初稿再引入需求变更。拖拽连线决定执行顺序，审查结果决定是否继续修复。
 
-[拖拽编排与分支决策](docs/DESIGNER.md) · [架构和数据契约](Design.md) · [使用文档](docs/CLI_GUIDE.md) · [验收用例](docs/ACCEPTANCE.md)
+[独立功能验收](docs/BEHAVIOR.md) · [拖拽编排与分支决策](docs/DESIGNER.md) · [架构和数据契约](Design.md) · [使用文档](docs/CLI_GUIDE.md) · [验收用例](docs/ACCEPTANCE.md)
 
 ## 三分钟复现
 
@@ -22,6 +22,17 @@ python -m se02 acm-review --source src/se02/examples/cses1643_v1.py
 | `acm-review` | 同一题目的两个版本 | v1 把全负数的最大子段和算成 0，v2 用首元素初始化，正确结果为 −3 |
 
 三个入口都使用固定的离线示例。CSES 1643 演示只识别配套源码及修复版。审查通过表示当前检查接受了候选代码，业务正确性仍需独立测试。
+
+## 检查函数的实际返回值
+
+在工作台点“独立功能验收”，填入求和样例或导入[用例文件](examples/acceptance/sum.json)。运行后选择不同的代码版本，“功能验收”会显示每组输入、期望、实际结果和失败原因。“验收用例”展示需求分析和审查 Agent 的静态判断。
+
+```powershell
+$run = python -m se02 demo --scenario repair_pass --with-analyst --acceptance examples/acceptance/sum.json --quiet --json | ConvertFrom-Json
+python -m se02 inspect $run.run_dir --show-cases
+```
+
+这份文件有 6 个用例。初稿的空列表结果为 `null`，只通过 5 项。修复稿返回 `0`，6 项均通过。指定独立用例后，原审查和本机验收都通过才可交付。未指定时显示“功能未验证”。本机只对受支持的单个纯函数做受限求值，不会导入提交的模块。支持范围与更多样例见[功能验收说明](docs/BEHAVIOR.md)。
 
 ## 动手编排一条工作流
 
@@ -81,7 +92,7 @@ python -m se02 inspect $run.run_dir
 python -m se02 inspect $run.run_dir --json
 ```
 
-`inspect` 按运行 ID 核对版本、审查、修复、消息和事件，读取已结束的目录，不执行保存的代码。退出码 0 表示记录通过核对。实际工作流结果见摘要中的 `status`。输出不含题面和源码正文。
+`inspect` 按运行 ID 核对版本、审查、修复、消息和事件，读取已结束的目录。有独立用例时重新核对每轮求值记录。退出码 0 表示记录通过核对。实际工作流结果见摘要中的 `status`。输出不含题面和源码正文。
 
 ## 快速运行的流程和输出
 
@@ -97,8 +108,9 @@ flowchart TD
     V --> L{本地规则是否发现问题}
     L -->|未启用或无问题| R[审查 Agent]
     L -->|有问题| F[记录失败报告]
-    R -->|退回| F
-    R -->|通过| S[succeeded]
+    R --> D{审查与已配置的功能验收}
+    D -->|退回| F
+    D -->|均通过| S[succeeded]
     F --> B{还有修复次数}
     B -->|有| X[修复 Agent]
     X --> V
