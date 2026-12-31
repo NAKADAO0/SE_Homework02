@@ -1,0 +1,62 @@
+"""Independent, bounded checks of small Python functions against user-supplied cases."""
+
+from dataclasses import dataclass
+from typing import Literal
+
+from se02.domain.base import Contract
+from .interpreter import Frame
+from .suite import Suite, encode, supported
+from .syntax import Limit, Unsupported, parse
+
+__all__ = ["CaseResult", "Suite", "evaluate"]
+
+
+@dataclass(frozen=True, kw_only=True)
+class CaseResult(Contract):
+    case_id: str
+    status: Literal["passed", "failed", "error", "blocked"]
+    reason: Literal["matched", "mismatch", "mutation", "alias", "runtime", "unsupported", "limit", "syntax"]
+    actual_json: str | None = None
+
+
+def _case(fn, data, item):
+    def result(status, reason, actual=None):
+        return CaseResult(case_id=item["id"], status=status, reason=reason, actual_json=actual)
+
+    try:
+        frame = Frame(fn, item["args"])
+        value = frame.run()
+        if not supported(value):
+            raise Unsupported
+        actual = encode(value)
+        if len(actual.encode("utf-8")) > 4096:
+            raise Limit
+    except (Limit, RecursionError, OverflowError):
+        return result("blocked", "limit")
+    except Unsupported:
+        return result("blocked", "unsupported")
+    except (ArithmeticError, LookupError, TypeError, ValueError, RuntimeError):
+        return result("error", "runtime")
+    if data["preserve_args"] and frame.wrote_input:
+        return result("failed", "mutation", actual)
+    if data["new_result"] and frame.aliases_input(value):
+        return result("failed", "alias", actual)
+    # Canonical JSON keeps bool distinct from int, including inside arrays.
+    if actual != encode(item["expected"]):
+        return result("failed", "mismatch", actual)
+    return result("passed", "matched", actual)
+
+
+def evaluate(source: str, suite: Suite) -> tuple[CaseResult, ...]:
+    data = suite.to_dict()
+    try:
+        fn = parse(source, data["function"])
+    except (RecursionError, Limit, OverflowError):
+        reason = "limit"
+    except Unsupported:
+        reason = "unsupported"
+    except (SyntaxError, ValueError):
+        reason = "syntax"
+    else:
+        return tuple(_case(fn, data, item) for item in data["cases"])
+    return tuple(CaseResult(case_id=item["id"], status="blocked", reason=reason) for item in data["cases"])
