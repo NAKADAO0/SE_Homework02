@@ -258,12 +258,24 @@ def check_designer(page, *, upload):
     page.locator("#open-designer").click()
     dialog = page.locator("#designer")
     expect(dialog).to_be_visible(timeout=3000)
-    page.locator("#preset").select_option("before")
     apply = page.locator("#apply-flow")
     expect(apply).to_be_enabled()
+    # Hold the reply while the old drawing is still on screen, even for an identical template.
+    held = []
+    page.route("**/api/plan", lambda route: held.append(route), times=1)
+    with page.expect_request("**/api/plan"):
+        page.locator("#preset").select_option("before")
+    try:
+        for action in (apply, page.locator("#export-flow"), page.locator("#store-flow")):
+            expect(action).to_be_disabled()
+    finally:
+        held[0].continue_()
+    expect(apply).to_be_enabled()
+    expect(page.locator("#flow-verdict")).to_contain_text("需求分析 → 编码")
     node = page.locator('[data-node="analyst"]')
     original = node.get_attribute("transform")
-    box = node.bounding_box()
+    box = node.locator(".node-box").bounding_box()
+    assert box, "The validated drawing must have a visible analyst node"
     x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
     page.mouse.move(x, y)
     page.mouse.down()

@@ -323,12 +323,15 @@ function createDesigner({request, apply}) {
       ? "高亮显示实际经过的节点与分支，角标标出重复访问次数。"
       : (plan.can_amend ? "在线需求可在初稿后加入补充要求。" : "图中仅保存节点、位置、连线与规则。")+extra;
   }
-  async function validate() {
-    const key = ++previewKey;
+  function invalidate(message) {
     checked = null;
     get("apply-flow").disabled = get("store-flow").disabled = get("export-flow").disabled = true;
-    get("flow-verdict").textContent = "正在校验…";
+    get("flow-verdict").textContent = message;
     get("flow-verdict").className = "";
+    return ++previewKey;
+  }
+  async function validate() {
+    const key = invalidate("正在校验…");
     try {
       const result = await request("/api/plan",{graph:draft});
       if (key===previewKey && dialog.open) ready(result);
@@ -621,60 +624,72 @@ function createDesigner({request, apply}) {
   function newTemplate(analyst,limit,rule="always") {
     return request("/api/plan",{template:{entry:entry(),analyst,limit,rule}});
   }
-  async function loadPreset(type) {
-    if (type==="custom") return;
+  async function loadDrawing(build, {preset="custom", imported=false}={}) {
+    // The previous drawing may still be visible while the replacement is in flight.
     const id = ++actionId;
+    invalidate("正在载入流程…");
     try {
+      const graph = await build();
+      if (id!==actionId || !dialog.open) return;
+      if (drag) abortDrag();
+      replaceDraft(graph);
+      get("preset").value = preset;
+      fit();
+      if (imported) tell("流程图已载入。");
+    } catch (error) {
+      if (id!==actionId || !dialog.open) return;
+      get("preset").value = "custom";
+      tell((imported ? "导入失败，当前画布未改变。" : "加载失败。")+error.message);
+      validate();
+    }
+  }
+  function loadPreset(type) {
+    if (type==="custom") {
+      ++actionId;
+      validate();
+      return;
+    }
+    loadDrawing(async()=>{
       const limit = type==="review" || type==="blank" ? 0 : (draft.max_repairs||1);
-      const selectedPlan = await newTemplate(type==="after"?"after":"before",limit,
-                                             type==="gate"?"ask":"always");
-      if (id!==actionId || !dialog.open) return;
+      const {graph} = await newTemplate(type==="after"?"after":"before",limit,
+                                        type==="gate"?"ask":"always");
       if (type==="blank") {
-        selectedPlan.graph.nodes = selectedPlan.graph.nodes.filter(n=>base.includes(n.id));
-        selectedPlan.graph.edges = [];
+        graph.nodes = graph.nodes.filter(n=>base.includes(n.id));
+        graph.edges = [];
       }
-      replaceDraft(selectedPlan.graph);
-      get("preset").value = type;
-      fit();
-    } catch (error) { tell(error.message); }
+      return graph;
+    },{preset:type});
   }
-  async function layout() {
-    const id = ++actionId;
-    const first = selectedOrder(draft);
-    const order = byId("analyst") ? (first[0]===source?"after":"before") : "off";
-    try {
+  function layout() {
+    loadDrawing(async()=>{
+      const graph = copy(draft);
+      const first = selectedOrder(graph);
+      const order = byId("analyst") ? (first[0]===source?"after":"before") : "off";
       const plan = await newTemplate(order,byId("fixer") || byId("router") ? 1 : 0);
-      if (id!==actionId || !dialog.open) return;
-      mutate(graph=>{
-        for (const n of graph.nodes) {
-          const found = plan.graph.nodes.find(d=>d.id===n.id);
-          if (found) Object.assign(n,found);
-        }
-      });
-      fit();
-    } catch(error) {tell(error.message);}
+      for (const n of graph.nodes) {
+        const found = plan.graph.nodes.find(d=>d.id===n.id);
+        if (found) Object.assign(n,found);
+      }
+      return graph;
+    });
   }
-  async function loadText(text) {
-    const id = ++actionId;
-    // The local parser also checks duplicate JSON fields before accepting an imported plan.
+  async function parseDrawing(text) {
+    // Send the original text to the strict parser so duplicate fields are rejected.
     const response = await fetch("/api/plan",{method:"POST",signal:AbortSignal.timeout(8000),
       headers:{"Content-Type":"application/json","X-SE02-Request":"1"},body:'{"graph":'+text+"}"});
     const result = await response.json();
-    if (id!==actionId || !dialog.open) return;
     if (!response.ok) throw new Error(result.error||"流程图无效。");
     if (result.entry!==entry()) throw new Error("初稿来源不同，请先切换到"+(result.entry==="upload"?"上传代码。":"在线需求或离线示例。"));
-    replaceDraft(result.graph);
-    fit();
-    tell("流程图已载入。");
+    return result.graph;
   }
-  get("flow-file").onchange = async event=>{
+  get("flow-file").onchange = event=>{
     const file = event.target.files[0];
     event.target.value="";
     if (!file) return;
-    try {
+    loadDrawing(async()=>{
       if (file.size>32768) throw new Error("流程图不能超过 32 KiB。");
-      await loadText(new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer()));
-    } catch(error) {tell("导入失败，当前画布未改变。"+error.message);}
+      return parseDrawing(new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer()));
+    },{imported:true});
   };
   get("store-flow").onclick=()=>{
     if (!checked) return;
@@ -683,11 +698,11 @@ function createDesigner({request, apply}) {
       tell("已保存在此浏览器，不含题面、源码或凭据。");
     } catch {tell("此浏览器无法保存，请导出 JSON。");}
   };
-  get("restore-flow").onclick=async()=>{
+  get("restore-flow").onclick=()=>{
     try {
       const data=localStorage.getItem(key());
       if (!data) return tell("此浏览器没有保存此类流程。");
-      await loadText(data);
+      loadDrawing(()=>parseDrawing(data),{imported:true});
     } catch (error) {tell("读取失败。"+error.message);}
   };
   get("export-flow").onclick=()=>{
