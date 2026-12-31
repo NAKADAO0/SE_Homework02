@@ -138,3 +138,66 @@ class InspectionTests(RunFixture):
         self.change(ref, schema_version=True)
         with self.assertRaises(ValidationError):
             inspect_run(path)
+
+
+class TimelineTests(RunFixture):
+    def test_out_of_order_missing_or_invented_steps_fail_closed(self):
+        for mutation in [
+            lambda e: e.reverse(),
+            lambda e: e.pop(2),
+            lambda e: e.pop(),
+            lambda e: e[3].update(artifact_version=2),
+            lambda e: e[0].update(node="upload"),
+            lambda e: e[1].update(phase="provider"),
+            lambda e: e.append(e[-1]),
+        ]:
+            with self.subTest(mutation=mutation):
+                path = self.workflow()
+                self.rewrite_log(path, "events.jsonl", mutation)
+                with self.assertRaises(ValidationError):
+                    inspect_run(path)
+
+    def test_provider_retries_stay_inside_a_single_node(self):
+        def attempts(events):
+            additions = [
+                dict(events[0], phase="provider", attempt=number, status=status)
+                for number, status in [(1, "running"), (1, "failed"), (2, "running"), (2, "completed")]
+            ]
+            events[1:1] = additions
+
+        path = self.workflow("direct_pass", budget=0)
+        self.rewrite_log(path, "events.jsonl", attempts)
+        self.assertEqual(inspect_run(path).state.repair_count, 0)
+        self.rewrite_log(path, "events.jsonl", lambda e: e[2].update(attempt=2))
+        with self.assertRaises(ValidationError):
+            inspect_run(path)
+
+    def test_message_route_is_checked_even_if_both_copies_agree(self):
+        path = self.workflow()
+        ref = json.loads((path / "state.json").read_text(encoding="utf-8"))["message_refs"][0]
+        self.change(path / ref, receiver="fixer")
+        self.rewrite_log(path, "messages.jsonl", lambda e: e[0].update(receiver="fixer"))
+        with self.assertRaises(ValidationError):
+            inspect_run(path)
+
+    def test_failed_review_of_an_upload_has_no_stale_verdict(self):
+        record = inspect_run(self.workflow("call_failure", source="print(1)"))
+        self.assertEqual(record.state.current_node, "review_0")
+        self.assertFalse(record.reviews)
+        self.assertEqual(len(record.versions), 1)
+
+    def test_failed_repair_publishes_no_new_version(self):
+        from se02.domain import ProviderError
+
+        class RejectRepair(MockProvider):
+            def complete(self, request):
+                if request.role == "fixer":
+                    raise ProviderError("offline fixture")
+                return super().complete(request)
+
+        result = Workflow(RejectRepair("repair_pass"), root=self.root).run(TASK)
+        record = inspect_run(result.run_dir)
+        self.assertEqual(record.state.current_node, "repair_1")
+        self.assertEqual(record.state.repair_count, 1)
+        self.assertEqual(len(record.versions), 1)
+        self.assertEqual(record.reviews[-1].verdict, "fail")

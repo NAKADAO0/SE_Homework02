@@ -7,6 +7,7 @@ from se02.domain import (CodeArtifact, ExecutionEvent, FixResult, Message, Revie
                          RunState, Task, ValidationError)
 from se02.domain.plan import RunMetadata
 from se02.storage.reader import RunReader
+from .timeline import validate_timeline
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,4 +120,5 @@ def inspect_run(directory: str | Path) -> RunArchive:
         raise ValidationError("Missing events or event from another run")
     record = RunArchive(state, metadata, task, versions, reports, fixes, messages, events)
     _validate_outcome(record)
+    validate_timeline(record)
     return record
