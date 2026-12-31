@@ -1,8 +1,9 @@
-"""Preview ZIPs locally and pass only an approved text scope to the project agents."""
+"""Preview local files or a ZIP and send only the approved scope to the agents."""
 
 from base64 import b64decode
 from binascii import Error as Base64Error
 from functools import partial
+import json
 from uuid import uuid4
 
 from se02.domain import ProviderError, ValidationError
@@ -17,11 +18,34 @@ from .project_store import ProjectStore
 
 def _decode(value):
     if not isinstance(value, str) or len(value) > (LIMITS["archive"] + 2) // 3 * 4:
-        raise ValidationError("请选择不超过 20 MiB 的 ZIP 文件。")
+        raise ValidationError("上传文件合计不能超过 20 MiB。")
     try:
         return b64decode(value, validate=True)
     except (ValueError, Base64Error):
-        raise ValidationError("ZIP 上传内容无效，请重新选择文件。") from None
+        raise ValidationError("上传内容无效，请重新选择文件。") from None
+
+
+def _source(body, secret):
+    if "uploads" not in body:
+        raw = _decode(body["archive"])
+        return ProjectZip.read(raw, secret=secret), digest(raw), "zip"
+    uploads = body["uploads"]
+    if not isinstance(uploads, list) or not 1 <= len(uploads) <= LIMITS["entries"]:
+        raise ValidationError("请选择 1 至 2000 个文件。")
+    parts = []
+    for item in uploads:
+        keys(item, ("path", "data"))
+        parts.append((item["path"], _decode(item["data"])))
+    project = ProjectZip.from_files(parts, secret=secret)
+    # Bind the preview to the exact paths, order and contents, including unchecked resources.
+    manifest = [[path, digest(data)] for path, data in parts]
+    fingerprint = digest(json.dumps(manifest, separators=(",", ":")).encode("ascii"))
+    return project, fingerprint, "single" if len(parts) == 1 else "multiple"
+
+
+def _direct_label(project):
+    first = next(iter(project.entries)).rsplit("/", 1)[-1]
+    return first if len(project.entries) == 1 else f"{first} 等 {len(project.entries)} 个文件"
 
 
 class ProjectJobs(ProjectStore):
@@ -31,11 +55,10 @@ class ProjectJobs(ProjectStore):
 
     def preview(self, body):
         try:
-            keys(body, ("archive",))
-            raw = _decode(body["archive"])
-            archive = ProjectZip.read(raw, secret=self.settings.api_key)
+            keys(body, ("uploads",) if isinstance(body, dict) and "uploads" in body else ("archive",))
+            archive, fingerprint, kind = _source(body, self.settings.api_key)
             files = archive.catalog()
-            return dict(sha256=digest(raw), files=files, count=len(files), limits=LIMITS,
+            return dict(sha256=fingerprint, source_kind=kind, files=files, count=len(files), limits=LIMITS,
                         expanded=sum(item["size"] for item in files))
         except ValidationError as error:
             raise ApiError(400, str(error)) from None
@@ -44,17 +67,21 @@ class ProjectJobs(ProjectStore):
         try:
             if isinstance(body, dict) and set(body) == {"example"} and body["example"] is True:
                 raw = sample()
+                archive, fingerprint, kind = ProjectZip.read(raw, secret=self.settings.api_key), digest(raw), "zip"
                 name, task, files, additions, limit = "shop.zip", DEMO_TASK, list(DEMO_FILES), [], 1
                 mode, model, provider_factory = "demo", "offline", ExampleProvider
             else:
-                keys(body, ("archive", "filename", "sha256", "files", "task", "additions", "max_repairs"))
+                direct = isinstance(body, dict) and "uploads" in body
+                source = ("uploads",) if direct else ("archive", "filename")
+                keys(body, (*source, "sha256", "files", "task", "additions", "max_repairs"))
                 if provider_factory is None:
                     raise ApiError(400, "在线修改需要先配置模型和服务端密钥。")
                 secret = self.settings.api_key
-                name = checked_text(body["filename"], limit=180, secret=secret)
-                if (not name.lower().endswith(".zip") or any(c in name for c in "/\\:\r\n")
-                        or name in (".zip", "..zip")):
-                    raise ValidationError("请提供不含目录的 ZIP 文件名。")
+                if not direct:
+                    name = checked_text(body["filename"], limit=180, secret=secret)
+                    if (not name.lower().endswith(".zip") or any(c in name for c in "/\\:\r\n")
+                            or name in (".zip", "..zip")):
+                        raise ValidationError("请提供不含目录的 ZIP 文件名。")
                 task = checked_text(body["task"], limit=6000, secret=secret)
                 files, additions, limit = body["files"], body["additions"], body["max_repairs"]
                 if type(limit) is not int or limit not in (0, 1, 2):
@@ -63,14 +90,15 @@ class ProjectJobs(ProjectStore):
                     raise ValidationError("新增文件清单无效。")
                 for path in additions:
                     checked_text(path, limit=512, secret=secret)
-                raw = _decode(body["archive"])
-                if body["sha256"] != digest(raw):
-                    raise ValidationError("文件与预览不一致，请重新选择 ZIP。")
+                archive, fingerprint, kind = _source(body, secret)
+                if direct:
+                    name = _direct_label(archive)
+                if body["sha256"] != fingerprint:
+                    raise ValidationError("文件与预览不一致，请重新选择。")
                 mode, model = "live", self.settings.model
-            archive = ProjectZip.read(raw, secret=self.settings.api_key)
             scope = selection(archive, files, additions)
             row = dict(id=uuid4().hex, created_at=utc_now().isoformat(), mode=mode, model=model,
-                       filename=name, task=task, status="pending", input_sha256=digest(raw),
+                       filename=name, task=task, status="pending", input_sha256=fingerprint, source_kind=kind,
                        count=len(archive.catalog()), selected=len(files), additions=additions,
                        summary="等待开始", max_repairs=limit, repairs=0, files=[], steps=[])
             self.create(row)

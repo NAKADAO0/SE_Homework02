@@ -56,7 +56,7 @@ def _validate_path(path: str) -> str:
     if (not isinstance(path, str) or not path or len(path) > 512
             or any(unicodedata.category(c) in {"Cf", "Cc", "Cs"} for c in path)
             or len(path.encode("utf-8")) > 512):
-        raise ValidationError("ZIP 中含无效或过长的路径。")
+        raise ValidationError("文件路径无效或过长。")
     normalized = unicodedata.normalize("NFKC", path)
     for name in (path, normalized):
         try:
@@ -73,13 +73,13 @@ def _validate_names(entries):
     for path, is_dir in entries:
         key = _validate_path(path)
         if key in explicit or (key in directories and not is_dir):
-            raise ValidationError("ZIP 中存在重复路径或文件与目录冲突。")
+            raise ValidationError("存在同名文件或目录冲突，请检查相对路径。")
         explicit.add(key)
         prefix = key
         while "/" in prefix:
             prefix = prefix.rpartition("/")[0]
             if prefix in files:
-                raise ValidationError("ZIP 中文件与目录路径冲突。")
+                raise ValidationError("文件与目录路径冲突。")
             directories.add(prefix)
         (directories if is_dir else files).add(key)
 
@@ -102,6 +102,11 @@ def local_reason(path: str, raw: bytes) -> str:
     return "疑似凭据" if sensitive(text) or sensitive(path) else ""
 
 
+def _check_credential(name, data, secret):
+    if secret and (secret in name or secret.encode("utf-8") in data):
+        raise ValidationError("项目包含当前服务凭据，请移除后重新提交。")
+
+
 @dataclass(frozen=True)
 class Member:
     name: str
@@ -115,6 +120,22 @@ class Member:
 @dataclass
 class ProjectZip:
     entries: dict[str, Member]
+
+    @classmethod
+    def from_files(cls, files: list[tuple[str, bytes]], *, secret=None):
+        """Keep all directly chosen files, including unselected assets, in input order."""
+        if not 0 < len(files) <= MAX_ENTRIES:
+            raise ValidationError("请选择 1 至 2000 个文件。")
+        _validate_names((name, False) for name, _ in files)
+        if sum(len(data) for _, data in files) > MAX_ARCHIVE:
+            raise ValidationError("直接上传的文件合计不能超过 20 MiB。")
+        entries = {}
+        for name, data in files:
+            if name.casefold().endswith(".zip"):
+                raise ValidationError("ZIP 请单独上传，不能与其他文件混选。")
+            _check_credential(name, data, secret)
+            entries[name] = Member(name, data, False, (1980, 1, 1, 0, 0, 0), 0o644, local_reason(name, data))
+        return cls(entries)
 
     @classmethod
     def read(cls, raw: bytes, *, secret=None):
@@ -140,8 +161,7 @@ class ProjectZip:
                         data = stream.read(info.file_size + 1)
                     if len(data) != info.file_size:
                         raise ValidationError("ZIP 条目大小与目录不符。")
-                    if secret and (secret in name or secret.encode("utf-8") in data):
-                        raise ValidationError("项目包含当前服务凭据，请移除后重新打包。")
+                    _check_credential(name, data, secret)
                     result[name] = Member(name, data, directory, info.date_time, mode & 0o777,
                                           "" if directory else local_reason(name, data))
         except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, OSError,
