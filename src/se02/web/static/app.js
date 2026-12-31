@@ -82,7 +82,13 @@ function canChange() {
   return app.mode === "task" && app.graph && studio.selectedOrder(app.graph).join(",")==="coder,analyst";
 }
 
+const cases = createCaseEditor({$, el, entry, showError,
+  changed: () => app.run ? reset(app.mode) : updateControls(),
+  busy: () => app.busy,
+});
+
 function updateControls() {
+  cases.update(app.run, app.mode);
   const demo = app.mode === "demo", fileMode = app.mode === "file";
   const taskMode = app.mode === "task";
   $("demo-input").hidden = $("demo-desc").hidden = !demo;
@@ -111,7 +117,8 @@ function updateControls() {
         "，最多 "+calls+" 次角色调用，网络重试另计，可能产生费用。"
       : "在线任务需要服务端配置模型和 SE02_API_KEY。可先切回离线示例。";
   for (const id of ["scenario","source-file","use-demo","use-file","use-task","task-requirement",
-                    "online-task","change-request","clear-flow","example-change","open-history"]) {
+                    "online-task","change-request","clear-flow","example-change","open-history",
+                    "open-cases","sample-cases","case-file","import-cases","clear-cases","case-spec"]) {
     $(id).disabled = app.busy;
   }
   $("with-analyst").disabled = $("max-repairs").disabled = app.busy || Boolean(app.graph);
@@ -119,7 +126,7 @@ function updateControls() {
   $("applied-flow").hidden = !app.graph;
   $("plan-info").textContent = app.graph ? studio.describe(app.graph) : "";
   $("view-flow").hidden = !app.run?.graph || Boolean(app.run?.pending_decision);
-  $("compare-budgets").hidden = !demo || Boolean(app.graph);
+  $("compare-budgets").hidden = !demo || Boolean(app.graph) || cases.active();
   $("compare-budgets").disabled = app.busy || !app.config || $("compare-budgets").hidden;
   const missingTask = (fileMode && planned && !$("task-requirement").value.trim())
     || (taskMode && !$("online-task").value.trim());
@@ -255,7 +262,8 @@ function renderCode() {
     $("version").add(new Option("v" + v.version + " · " + label, v.version, false, v === selected));
   }
   $("version").disabled = diff || versions.length < 2;
-  $("download").disabled = !run?.inspection || run.status !== "succeeded" || !versions.length;
+  $("download").disabled = !run?.inspection || run.status !== "succeeded" || !versions.length
+    || (run.has_acceptance && run.behavior.at(-1)?.status !== "passed");
   $("copy").disabled = !selected || diff;
   document.querySelectorAll("[data-view]").forEach(b => {
     b.setAttribute("aria-pressed", String(b.dataset.view === (diff ? "diff" : "code")));
@@ -379,6 +387,7 @@ function renderCriteria(run) {
 function renderDetail() {
   const run = app.run;
   $("detail").replaceChildren();
+  $("detail").scrollTop = 0;
   $("message-count").textContent = run?.messages.length || "";
   document.querySelectorAll("[data-pane]").forEach(b => {
     b.setAttribute("aria-pressed", String(b.dataset.pane === app.tab));
@@ -424,6 +433,8 @@ function renderDetail() {
     renderReviews(run);
   } else if (app.tab === "criteria") {
     renderCriteria(run);
+  } else if (app.tab === "behavior") {
+    cases.detail(run, app.version);
   } else if (app.tab === "messages") {
     for (const item of run.messages) {
       const block = entry(roles[item.sender] + " → " + roles[item.receiver], kinds[item.kind]);
@@ -513,6 +524,7 @@ async function openDesigner(readonly) {
 
 function chooseMode(mode) {
   if (app.busy) return;
+  if (mode !== app.mode) cases.set("");
   if ((mode==="file") !== (app.mode==="file")) applyPlan(null);
   if (mode==="task" && !app.graph) {
     $("with-analyst").checked = true;
@@ -528,6 +540,7 @@ async function sampleChange() {
     const plan = await request("/api/plan",{template:{entry:"task", analyst:"after", limit:1, rule:"major"}});
     if (generation!==app.generation || app.mode!=="task" || app.busy) return;
     applyPlan(plan.graph);
+    cases.set("");
     $("online-task").value="实现纯函数 distinct(values)，输入是整数列表。返回去重后按数值升序排列的新列表，不修改输入。空列表返回空列表。";
     $("change-request").value="取消数值排序。严格保留每个整数首次出现的顺序。例如 distinct([3,1,3,2,1]) 应返回 [3,1,2]。仍返回新列表，不修改输入。";
     reset("task");
@@ -680,7 +693,8 @@ async function readRun(id, comparison = null, fromSubmission = false) {
         }
         if (!fromSubmission) $("source-file").value="";
         if (run.with_analyst && run.filename) $("task-requirement").value = run.task;
-        app.tab = run.with_analyst ? "criteria" : "reviews";
+        cases.set(run.acceptance || "");
+        app.tab = run.has_acceptance ? "behavior" : run.with_analyst ? "criteria" : "reviews";
       }
       app.run = run;
       app.version = run.versions.at(-1)?.version || 0;
@@ -714,6 +728,7 @@ async function buildRequest() {
   const max_repairs = Number($("max-repairs").value);
   const with_analyst = $("with-analyst").checked;
   const settings = app.graph ? {graph:app.graph} : {max_repairs,with_analyst};
+  if (cases.active()) settings.acceptance = cases.raw();
   if (app.mode === "demo") return {mode:"mock", scenario:$("scenario").value, ...settings};
   if (app.mode === "task") {
     const body = {mode:"http", task:$("online-task").value.trim(), ...settings};
@@ -778,6 +793,7 @@ $("max-repairs").onchange = () => reset(app.mode);
 $("version").onchange = event => {
   app.version = Number(event.target.value);
   renderCode();
+  if (app.tab === "behavior") renderDetail();
 };
 document.querySelectorAll("[data-pane]").forEach(b => {
   b.onclick = () => { app.tab = b.dataset.pane; renderDetail(); };

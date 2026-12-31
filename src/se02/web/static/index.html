@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/designer.css">
   <script defer src="/designer.js"></script>
+  <script defer src="/acceptance.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -90,11 +91,27 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="6" rx="1.5"/><rect x="14" y="15" width="7" height="6" rx="1.5"/><path d="M6.5 9v6q0 3 3 3H14m-4-12h6.5q2 0 2 2v3"/></svg>
             编排工作流
           </button>
+          <button type="button" class="light" id="open-cases" aria-controls="case-editor" aria-expanded="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="m8 12 3 3 5-6"/></svg>
+            独立功能验收<span id="case-count"></span>
+          </button>
           <button type="button" class="light" id="compare-budgets" disabled
                   title="用同一题面并行运行 0、1、2 次修复上限，不调用在线模型">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 12h16M4 19h16M9 2v6m6 1v6M7 16v6"/></svg>
             并行对比修复上限
           </button>
+          <section id="case-editor" aria-label="独立功能验收" hidden>
+            <div class="case-tools">
+              <label for="case-spec">本机用例 · JSON</label>
+              <button type="button" id="sample-cases" class="plain">填入求和样例</button>
+              <input id="case-file" type="file" accept=".json,application/json" hidden>
+              <button type="button" id="import-cases" class="light">导入文件</button>
+              <button type="button" id="clear-cases" class="plain">移除用例</button>
+            </div>
+            <textarea id="case-spec" rows="5" spellcheck="false" aria-describedby="case-hint"
+              placeholder='{"function":"total","cases":[{"id":"empty","args":[[]],"expected":0}]}'></textarea>
+            <p id="case-hint">最多 24 例，16 KiB。只对支持的纯函数逐步求值。用例保存在本机，失败时仅将类别与数量交给修复角色。留空时只做审查。</p>
+          </section>
           <div id="applied-flow" hidden>
             <strong>画布流程</strong><span id="plan-info"></span>
             <button type="button" id="clear-flow" class="plain">恢复快捷设置</button>
@@ -121,6 +138,7 @@
       <div class="row run-heading">
         <h2 id="run-title">工作流预览</h2>
         <span id="status" role="status">尚未运行</span>
+        <span id="behavior-status" class="tag" hidden></span>
         <span id="run-info"></span>
         <button id="view-flow" type="button" class="light" hidden>查看执行路径</button>
       </div>
@@ -164,6 +182,7 @@
           <div class="tabs" role="group" aria-label="工作流详情">
             <button data-pane="reviews" aria-pressed="true">审查意见</button>
             <button data-pane="criteria" aria-pressed="false" hidden>验收用例</button>
+            <button data-pane="behavior" aria-pressed="false" hidden>功能验收</button>
             <button data-pane="messages" aria-pressed="false">角色消息<span id="message-count"></span></button>
             <button data-pane="events" aria-pressed="false">事件记录</button>
           </div>

@@ -63,7 +63,7 @@ python -m unittest discover -s tests -p "test_changed_requirements.py" -v
 python -m se02 run --provider http --config config.example.toml --task examples/tasks/distinct.txt --change examples/tasks/distinct_change.txt --graph examples/flows/change.json --check-syntax
 ```
 
-用 `python -m se02 inspect <运行目录>` 核对实际分流、各轮结论和服务返回的用量。四个角色可以使用同一个模型，角色通过各自的输入、提示和输出契约分工。模型输出有随机性，同一任务不保证都需要修复。审查属于静态判断，仍需独立核对功能。
+用 `python -m se02 inspect <运行目录>` 核对实际分流、各轮结论和服务返回的用量。四个角色可以使用同一个模型，角色通过各自的输入、提示和输出契约分工。模型输出有随机性，同一任务不保证都需要修复。角色审查属于静态判断。给 `run` 增加 `--acceptance examples/acceptance/distinct.json` 可独立核对变更后的保序去重要求。使用“存在未满足的用例”时，本机验收失败也会触发修复。详见[功能验收说明](BEHAVIOR.md)。
 
 ## 图的边界
 

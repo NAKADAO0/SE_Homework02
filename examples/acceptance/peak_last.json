@@ -1,0 +1,13 @@
+{
+  "function": "peak_index",
+  "preserve_args": true,
+  "cases": [
+    {"id": "empty", "args": [[]], "expected": -1},
+    {"id": "single", "args": [[-3]], "expected": 0},
+    {"id": "negative", "args": [[-5, -2, -3]], "expected": 1},
+    {"id": "equal", "args": [[3, 3, 3]], "expected": 2},
+    {"id": "tie", "args": [[5, 0, 5, 4, 5, 2]], "expected": 4},
+    {"id": "edge", "args": [[0, -1, 2]], "expected": 2},
+    {"id": "mixed", "args": [[-2, 7, -4, 7]], "expected": 3}
+  ]
+}

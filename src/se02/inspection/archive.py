@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+from se02.acceptance.evidence import Evidence, Suite
+from se02.acceptance.suite import encode
 from se02.domain import (AcceptancePlan, CodeArtifact, ExecutionEvent, FixResult, Message, ReviewReport,
                          RunState, Task, ValidationError)
 from se02.domain.plan import RunMetadata
@@ -24,6 +26,8 @@ class RunArchive:
     events: tuple[ExecutionEvent, ...]
     criteria: AcceptancePlan | None = None
     updated_task: Task | None = None
+    suite: Suite | None = None
+    evidence: tuple[Evidence, ...] = ()
 
 
 def _messages(reader, state):
@@ -43,12 +47,22 @@ def _messages(reader, state):
     return tuple(messages)
 
 
-def _outputs(reader, state, criteria, late_analysis):
+def _observations(reader, ref, suite, artifact, criteria, report):
+    evidence = Evidence.from_dict(reader.document(ref))
+    evidence.reviewer.validate_criteria(artifact, criteria)
+    if criteria and evidence.reviewer.criteria_sha256 != criteria.digest():
+        raise ValidationError("reviewer lacks the original criteria digest")
+    if evidence != Evidence.collect(artifact, suite, evidence.reviewer) or evidence.decision() != report:
+        raise ValidationError("Independent results do not match the saved function and cases")
+    return evidence
+
+
+def _outputs(reader, state, criteria, late_analysis, suite):
     refs = state.artifact_refs
-    known = ["task.json", "run.json", "task_update.json"]
+    known = ["task.json", "run.json", "acceptance.json", "task_update.json"]
     if not late_analysis:
         known.append("criteria.json")
-    versions, reports, fixes = [], [], []
+    versions, reports, fixes, evidence = [], [], [], []
     for version in (1, 2, 3):
         path, meta = f"code/v{version}.py", f"code/v{version}.json"
         review = f"reviews/review_{version - 1}.json"
@@ -58,7 +72,10 @@ def _outputs(reader, state, criteria, late_analysis):
             known.append("criteria.json")
         if version > 1:
             known.append(fix)
-        known.append(review)
+        check = f"checks/v{version}.json"
+        known.extend([check, review])
+        if (check in refs) != (suite is not None and review in refs):
+            raise ValidationError("Missing or orphaned functional results")
         if path not in refs:
             if meta in refs or review in refs or fix in refs:
                 raise ValidationError("Orphaned version metadata, review or fix")
@@ -82,11 +99,13 @@ def _outputs(reader, state, criteria, late_analysis):
             report.validate_criteria(artifact, criteria)
             if criteria is not None and report.criteria_sha256 != criteria.digest():
                 raise ValidationError("review lacks the original acceptance digest")
+            if suite is not None:
+                evidence.append(_observations(reader, check, suite, artifact, criteria, report))
             reports.append(report)
     # Never open an arbitrary reference supplied by state.json.
     if tuple(name for name in known if reader.exists(name)) != refs:
         raise ValidationError("Artifact index does not match the published files")
-    return tuple(versions), tuple(reports), tuple(fixes)
+    return tuple(versions), tuple(reports), tuple(fixes), tuple(evidence)
 
 
 def _validate_outcome(record: RunArchive):
@@ -140,6 +159,11 @@ def _load(directory: str | Path, *, recovery: bool) -> RunArchive:
     if "run.json" in state.artifact_refs:
         metadata = RunMetadata.from_dict(reader.document("run.json"))
     plan = metadata.plan if metadata else None
+    suite = None
+    if "acceptance.json" in state.artifact_refs:
+        suite = Suite.parse(encode(reader.document("acceptance.json")))
+    if (suite.digest() if suite else None) != (plan.suite_sha256 if plan else None):
+        raise ValidationError("Acceptance cases differ from the run plan")
     late = bool(plan and plan.intro[-1] == "analyst")
     updated = None
     if "task_update.json" in state.artifact_refs:
@@ -160,7 +184,7 @@ def _load(directory: str | Path, *, recovery: bool) -> RunArchive:
     elif plan and plan.with_analyst and not (
             state.status in {"failed", "running"} and state.current_node in {"setup", *plan.intro}):
         raise ValidationError("missing acceptance plan")
-    versions, reports, fixes = _outputs(reader, state, criteria, late)
+    versions, reports, fixes, evidence = _outputs(reader, state, criteria, late, suite)
     if plan and plan.with_analyst and criteria is None and (reports or (versions and not late)):
         raise ValidationError("missing analysis before a dependent step")
     if late and criteria and not versions:
@@ -169,7 +193,8 @@ def _load(directory: str | Path, *, recovery: bool) -> RunArchive:
     events = tuple(ExecutionEvent.from_dict(row) for row in reader.records("events.jsonl"))
     if not events or any(event.run_id != state.run_id for event in events):
         raise ValidationError("Missing events or event from another run")
-    record = RunArchive(state, metadata, task, versions, reports, fixes, messages, events, criteria, updated)
+    record = RunArchive(state, metadata, task, versions, reports, fixes, messages, events, criteria, updated,
+                        suite, evidence)
     _validate_outcome(record)
     validate_timeline(record)
     return record

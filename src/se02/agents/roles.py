@@ -94,11 +94,14 @@ class ReviewAgent(_RoleAgent):
         "suggestions in Chinese. Do not execute or edit code, or claim dynamic test results."
     )
     criteria_prompt = (
-        " Include assessments, one object per criteria.cases entry, with case_id (copy exactly), "
-        "status (met or missed), line (one-based nonblank line in the current code), "
-        "reason (a short Chinese static trace from that example to the observed behavior), "
-        "issue_id (null for met, an existing issue_id for missed). Any missed case requires a fail verdict. "
-        "Never change the acceptance criteria. Do not include a digest."
+        " Include assessments, one entry per criteria.cases item. Copy each case_id exactly. "
+        "Use a one-based nonblank line in the current code and a short Chinese static trace. "
+        "Use these two mutually exclusive shapes (replace example values with evidence): "
+        '{"case_id":"A","status":"met","line":2,"reason":"该输入得到预期返回值"} or '
+        '{"case_id":"B","status":"missed","line":3,"reason":"该输入返回错误值","issue_id":"BUG_1"}. '
+        "When status is met, omit issue_id completely, even when other cases fail. "
+        "When status is missed, issue_id must identify an issue listed in this review and verdict must be fail. "
+        "Recheck these field rules for each item. Never change the criteria or include a digest."
     )
 
 

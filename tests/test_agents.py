@@ -66,6 +66,27 @@ class AgentTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             ReviewAgent(ResponseProvider(json.dumps(report.to_dict()))).run(AgentInput(task=TASK, code=artifact))
 
+    def test_review_distinguishes_satisfied_and_missed_case_fields(self):
+        from se02.agents import RequirementsAgent
+
+        mock = MockProvider("repair_pass")
+        code = CodingAgent(mock).run(AgentInput(task=TASK))
+        criteria = RequirementsAgent(mock).run(AgentInput(task=TASK))
+        context = AgentInput(task=TASK, code=code, criteria=criteria)
+        good = ReviewAgent(mock).run(context).to_dict()
+        met = next(row for row in good["assessments"] if row["status"] == "met")
+        met["issue_id"] = good["issues"][0]["issue_id"]
+        provider = ResponseProvider(json.dumps(good))
+        with self.assertRaisesRegex(ValidationError, "satisfied case"):
+            ReviewAgent(provider).run(context)
+        prompt = provider.requests[0].system_prompt
+        self.assertIn("omit issue_id", prompt)
+        self.assertIn('"status":"missed"', prompt)
+        self.assertNotIn(TASK.description, prompt)
+        met.pop("issue_id")
+        valid = ReviewAgent(ResponseProvider(json.dumps(good))).run(context)
+        self.assertEqual(valid.verdict, "fail")
+
     def test_repair_rejects_incomplete_issue_mapping(self):
         p = MockProvider("repair_pass")
         artifact = CodingAgent(p).run(AgentInput(task=TASK))

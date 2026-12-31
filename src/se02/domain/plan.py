@@ -1,6 +1,7 @@
 """Pure review decisions. The policy never reads or writes a run directory."""
 
 from dataclasses import dataclass, field
+import re
 from typing import Literal
 
 from .base import Contract, identifier
@@ -45,8 +46,11 @@ class RunPlan(Contract):
     with_analyst: bool = field(default=False, metadata={"omit_default": True})
     graph: FlowGraph | None = field(default=None, metadata={"omit_default": True})
     amended: bool = field(default=False, metadata={"omit_default": True})
+    suite_sha256: str | None = field(default=None, metadata={"omit_default": True})
 
     def validate(self):
+        if self.suite_sha256 is not None and not re.fullmatch(r"[a-f0-9]{64}", self.suite_sha256):
+            raise ValidationError("Invalid acceptance digest")
         if self.graph and (self.graph.max_repairs != self.max_repairs or self.graph.entry != self.entry
                            or ("analyst" in self.graph.intro) != self.with_analyst):
             raise ValidationError("Run settings and the graph must agree")

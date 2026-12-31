@@ -349,6 +349,50 @@ def check_designer(page, *, upload):
     page.locator("#close-designer").click()
 
 
+def check_behavior(page, url):
+    page.set_viewport_size({"width": 1360, "height": 900})
+    page.goto(url)
+    expect(page.locator("#send-task")).to_be_enabled()
+    page.locator("#open-cases").click()
+    page.locator("#sample-cases").click()
+    expect(page.locator("#case-count")).to_contain_text("total")
+    page.locator("#send-task").click()
+    expect(page.locator("#status")).to_have_text("审查通过")
+    expect(page.locator("#behavior-status")).to_contain_text("功能验收通过")
+    expect(page.locator("#detail")).to_contain_text("实际")
+    expect(page.locator("#download")).to_be_enabled()
+    page.locator("#version").select_option("1")
+    expect(page.locator("#behavior-status")).to_contain_text("v2")
+    expect(page.locator("#detail")).to_contain_text("不符")
+    expect(page.locator("#detail")).to_contain_text("null")
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    # Reload restores the previous graph. Only quick settings permit direct edits of the limit.
+    if page.locator("#clear-flow").is_visible():
+        page.locator("#clear-flow").click()
+    page.locator("#scenario").select_option("direct_pass")
+    page.locator("#max-repairs").select_option("0")
+    if not page.locator("#case-spec").is_visible():
+        page.locator("#open-cases").click()
+    data = b'{"function":"total","cases":[{"id":"miss","args":[[]],"expected":7}]}'
+    page.locator("#case-file").set_input_files({"name":"cases.json", "mimeType":"application/json",
+                                                "buffer":data})
+    expect(page.locator("#case-count")).to_contain_text("1")
+    page.locator("#send-task").click()
+    expect(page.locator("#status")).to_have_text("待人工处理")
+    expect(page.locator("#behavior-status")).to_contain_text("功能验收未通过")
+    expect(page.locator("#detail")).to_contain_text("原审查通过")
+    expect(page.locator("#download")).to_be_disabled()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.reload()
+    page.locator("#open-history").click()
+    page.locator("#history-list button").first.click()
+    expect(page.locator("#behavior-status")).to_contain_text("功能验收未通过")
+    expect(page.locator("#download")).to_be_disabled()
+    page.locator("#use-task").click()
+    expect(page.locator("#case-spec")).to_have_value("")
+
+
 def run(browser, upload):
     errors = []
     with tempfile.TemporaryDirectory() as work, local_server(work, upload=upload) as url:
@@ -371,6 +415,7 @@ def run(browser, upload):
             check_designer(page, upload=upload)
             if not upload:
                 check_blank_canvas(page)
+                check_behavior(page, url)
             assert not errors, errors
         finally:
             page.close()

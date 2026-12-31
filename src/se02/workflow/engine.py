@@ -4,6 +4,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 
+from se02.acceptance import Suite
 from se02.agents import Agent, AgentOutput, CodingAgent, RepairAgent, RequirementsAgent, ReviewAgent
 from se02.domain import CodeArtifact, ExecutionEvent, ReviewReport, Role, Task, ValidationError
 from se02.domain.graph import Choice, Route
@@ -54,7 +55,8 @@ class Workflow:
                              for check in review_checks)
 
     def run(self, task: Task, config: WorkflowConfig | None = None, *,
-            initial_code: CodeArtifact | None = None, change_request: str | None = None) -> RunResult:
+            initial_code: CodeArtifact | None = None, change_request: str | None = None,
+            acceptance: Suite | None = None) -> RunResult:
         if not isinstance(task, Task):
             raise ValidationError("task must be a Task")
         config = WorkflowConfig() if config is None else config
@@ -62,11 +64,14 @@ class Workflow:
             raise ValidationError("config must be WorkflowConfig")
         if initial_code is not None and (not isinstance(initial_code, CodeArtifact) or initial_code.version != 1):
             raise ValidationError("initial_code must be a version 1 CodeArtifact")
+        if acceptance is not None and not isinstance(acceptance, Suite):
+            raise ValidationError("acceptance must be a Suite")
         plan = RunPlan(entry="upload" if initial_code is not None else "task",
                        max_repairs=config.max_repairs, review_checks=self._checks,
+                       suite_sha256=acceptance.digest() if acceptance else None,
                        with_analyst=config.with_analyst, graph=config.graph, amended=change_request is not None)
         updated_task = task.amended(change_request) if change_request is not None else None
-        return self._execute(task, plan, initial_code, updated_task=updated_task)
+        return self._execute(task, plan, initial_code, updated_task=updated_task, suite=acceptance)
 
     def resume(self, directory: str | Path, *, credential: str | None = None,
                expected_task: Task | None = None, expected_plan: RunPlan | None = None,
@@ -83,17 +88,18 @@ class Workflow:
         original = previous.versions[0] if plan.entry == "upload" else None
         routes = {event.node: event.decision for event in previous.events if event.phase == "route"}
         return self._execute(previous.task, plan, original, resumed_from=previous.state.run_id, reused=reused,
-                             updated_task=previous.updated_task, routes=routes)
+                             updated_task=previous.updated_task, routes=routes, suite=previous.suite)
 
     def _execute(self, task: Task, plan: RunPlan, initial_code: CodeArtifact | None, *,
                  resumed_from: str | None = None, reused: Mapping[str, AgentOutput] | None = None,
-                 updated_task: Task | None = None, routes: Mapping[str, Route] | None = None) -> RunResult:
+                 updated_task: Task | None = None, routes: Mapping[str, Route] | None = None,
+                 suite: Suite | None = None) -> RunResult:
         # Creation errors propagate. No run exists yet to receive a failed snapshot.
         journal = RunJournal(ArtifactStore.create(self.root), self.on_event)
-        runner = NodeRunner(task, dict(self.agents), journal, reused=reused or {})
+        runner = NodeRunner(task, dict(self.agents), journal, reused=reused or {}, suite=suite)
         try:
             journal.prepare(task, plan, resumed_from=resumed_from, reused_nodes=tuple(runner.reused),
-                            updated_task=updated_task)
+                            updated_task=updated_task, suite=suite)
             for name in plan.intro:
                 if name == "analyst":
                     if updated_task is not None:
@@ -104,14 +110,15 @@ class Workflow:
                     code = runner.initial(initial_code)
             previous = None
             for step in plan.rounds():
-                report = runner.review(step, code)
+                report, behavior_failed = runner.review(step, code)
                 action = step.decide(report)
                 if plan.graph:
-                    route = (routes or {}).get(step.review_node) or plan.graph.route(report, previous)
+                    route = (routes or {}).get(step.review_node) or plan.graph.route(
+                        report, previous, behavior_failed=behavior_failed)
                     if route is None:
                         # Without an interactive handler, never assume consent to another model call.
                         choice = self.decide(report, code) if self.decide else "manual"
-                        route = plan.graph.route(report, previous, choice=choice)
+                        route = plan.graph.route(report, previous, choice=choice, behavior_failed=behavior_failed)
                         if route is None:
                             raise ValidationError("A decision is required to continue")
                     journal.route(step.version, route)

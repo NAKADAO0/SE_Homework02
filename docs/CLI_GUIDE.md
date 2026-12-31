@@ -17,12 +17,16 @@ python -m se02 acm-review --source src/se02/examples/cses1643_v1.py
 
 | 退出码 | 含义 |
 | --- | --- |
-| 0 | 对应版本审查通过 |
+| 0 | 审查及已配置的功能验收均通过 |
 | 1 | 调用、执行或存储失败 |
 | 2 | 参数、输入或配置错误 |
 | 3 | 预算耗尽、规则未命中或确认未获批准，需人工处理 |
 
 `--json` 将结果输出到标准输出。进度使用标准错误流，添加 `--quiet` 可隐藏进度。用 `run_dir` 与 `final_code_ref` 拼接最终源码路径，并查看 `final_review_ref` 的版本和结论。
+
+## 指定本机验收用例
+
+`run` 和 `demo` 接受 `--acceptance <文件>`。例如用 `python -m se02 demo --scenario repair_pass --acceptance examples/acceptance/sum.json` 检查每版求和函数。`inspect <运行目录> --show-cases` 可展开独立验收的输入、期望和实际结果。默认摘要只列出通过数量、状态、原审查判断与求值器名称。不要公开含有敏感样例的本机记录。更多命令见[功能验收说明](BEHAVIOR.md)。
 
 ## 复用工作台导出的图
 
@@ -52,7 +56,7 @@ python -m se02 inspect $run.run_dir
 python -m se02 inspect $run.run_dir --json
 ```
 
-`inspect` 读取保存的目录，不加载模型设置，不调用角色，不执行已保存的源码。目录名应保留原始运行 ID。摘要列出每版源码的 SHA-256、对应审查结论、问题 ID、修复针对的问题、节点耗时、消息数与服务请求尝试次数。自定义流程提供 `decisions`。服务返回有效用量时，`usage` 汇总已报告的请求次数和输入输出 token 数。摘要省略题面、源码正文和原始错误文本。
+`inspect` 读取保存的目录，不加载模型设置，不调用角色。有独立用例时会使用本机受限解释器逐版复算。目录名应保留原始运行 ID。摘要列出每版源码的 SHA-256、对应审查结论、问题 ID、修复针对的问题、节点耗时、消息数与服务请求尝试次数。自定义流程提供 `decisions`。服务返回有效用量时，`usage` 汇总已报告的请求次数和输入输出 token 数。摘要省略题面、源码正文和原始错误文本。
 
 上例应有 11 条消息。v1 被退回，v2 针对 `EMPTY_SUM` 修改并通过复审。`addressed_ids` 只说明修复针对的问题，是否通过要看新一版的 `verdict`。
 

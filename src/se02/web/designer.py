@@ -4,7 +4,7 @@ from threading import Condition
 from time import monotonic
 from uuid import uuid4
 
-from se02.application import check_input
+from se02.application import check_input, parse_acceptance
 from se02.domain import Task, ValidationError
 from se02.domain.graph import FlowGraph, template
 from se02.domain.plan import RunPlan
@@ -47,16 +47,18 @@ def normalize_graph(body):
 def job_plan(job, credential=None):
     """Rebuild the execution contract for submission, restart and history inspection."""
     graph = parse_graph(job["graph"]) if "graph" in job else None
+    suite = parse_acceptance(job["acceptance"], credential) if "acceptance" in job else None
     plan = RunPlan(entry="upload" if "uploaded_source" in job else "task",
                    max_repairs=job["max_repairs"], with_analyst=job.get("with_analyst", False),
-                   graph=graph, amended="change_request" in job)
+                   graph=graph, amended="change_request" in job,
+                   suite_sha256=suite.digest() if suite else None)
     if plan.amended:
         change = job["change_request"]
         if job["mode"] != "http" or not isinstance(change, str) or not change.strip():
             raise ValidationError("补充要求仅用于先编码再分析的在线任务。")
         check_input(change, credential, "补充要求")
         Task(task_id="validation", description=job["task"]).amended(change)
-    if "comparison" in job and graph:
+    if "comparison" in job and (graph or suite):
         raise ValidationError("离线对照不接受自定义流程。")
     return plan
 

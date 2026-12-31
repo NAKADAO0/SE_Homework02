@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 from uuid import uuid4
 
+from se02.acceptance.evidence import Evidence, Suite
 from se02.domain import (
     AcceptancePlan, CodeArtifact, ExecutionEvent, FixResult, Message, ReviewReport, RunState,
     StorageError, Task, ValidationError,
@@ -113,6 +114,13 @@ class ArtifactStore:
         if Task.from_dict(self._read("task.json")).task_id != task.task_id:
             raise ValidationError("updated task belongs to another run")
         return self._atomic_write("task_update.json", _json(task.to_dict()))
+
+    def save_suite(self, suite: Suite) -> str:
+        return self._atomic_write("acceptance.json", _json(suite.to_dict()))
+
+    def save_evidence(self, evidence: Evidence) -> str:
+        version = evidence.reviewer.artifact_version
+        return self._atomic_write(f"checks/v{version}.json", _json(evidence.to_dict()))
 
     def save_criteria(self, criteria: AcceptancePlan) -> str:
         criteria.validate_for(Task.from_dict(self._read("task.json")))

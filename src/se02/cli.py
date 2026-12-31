@@ -8,7 +8,8 @@ import sys
 from uuid import uuid4
 
 from se02 import __version__
-from se02.application import DEMO_TASK, build_http_provider, check_input
+from se02.acceptance.suite import MAX_BYTES
+from se02.application import DEMO_TASK, build_http_provider, check_input, parse_acceptance
 from se02.config import load_config
 from se02.domain import CodeArtifact, Task, ValidationError
 from se02.domain.errors import DomainError
@@ -37,6 +38,7 @@ def parser() -> CliParser:
             sub.add_argument("--change", type=Path, help="additional requirements after the first draft")
             sub.add_argument('--check-syntax', action='store_true',
                              help='check Python syntax before each review without executing the source')
+        sub.add_argument("--acceptance", type=Path, help="independent data-only JSON function tests")
         sub.add_argument("--graph", type=Path, help="validated JSON exported from the workflow designer")
         sub.add_argument('--with-analyst', action='store_true',
                          help='derive acceptance cases before coding and trace them in every review')
@@ -72,6 +74,7 @@ def parser() -> CliParser:
     acm.add_argument('--quiet', action='store_true', help='suppress progress on stderr')
     inspect = commands.add_parser("inspect", help="validate and summarize a saved workflow without rerunning it")
     inspect.add_argument("directory", type=Path, help="directory containing state.json")
+    inspect.add_argument("--show-cases", action="store_true", help="include local case inputs and observations")
     inspect.add_argument("--json", action="store_true", help="print a summary without source or prompt text")
     return root
 
@@ -100,8 +103,17 @@ def _print_json(value, safe) -> None:
 
 def _show_result(result: RunResult, args, safe) -> int:
     """Keep JSON, exit status, and persistence diagnostics common to all commands."""
+    check = None
+    if "acceptance.json" in result.state.artifact_refs and result.state.status != "failed":
+        from se02.inspection import inspect_run
+        from se02.inspection.summary import behavior
+
+        check = behavior(inspect_run(result.run_dir), -1)
     if args.json:
-        _print_json(result.to_dict(), safe)
+        data = result.to_dict()
+        if check:
+            data["behavior"] = check
+        _print_json(data, safe)
         return result.exit_code
 
     directory = Path(result.run_dir)
@@ -115,6 +127,10 @@ def _show_result(result: RunResult, args, safe) -> int:
             if reference:
                 path = directory / reference
                 print(safe(f'{label}: {path}\n{path.read_text(encoding="utf-8")}'))
+    if check:
+        print(f'独立功能验收 {check["status"]} · {check["passed"]}/{check["total"]}')
+    elif args.command != "acm-review":
+        print("功能未验证")
     if result.state.error:
         print(safe(result.state.error), file=sys.stderr)
     for diagnostic in result.persistence_errors:
@@ -193,8 +209,15 @@ def _run(args, safe) -> int:
     if args.command == "run" and args.change:
         change = read_task_file(args.change)
         check_input(change, config.api_key, "change")
+    suite = None
+    if args.acceptance:
+        with args.acceptance.open("rb") as stream:
+            raw = stream.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise ValidationError("验收文件不能超过 16 KiB。")
+        suite = parse_acceptance(raw.decode("utf-8-sig"), config.api_key or os.environ.get("SE02_API_KEY"))
     result = Workflow(provider, root=config.output_dir, on_event=progress, review_checks=checks).run(
-        task, plan, initial_code=initial_code, change_request=change)
+        task, plan, initial_code=initial_code, change_request=change, acceptance=suite)
     return _show_result(result, args, safe)
 
 
@@ -211,7 +234,8 @@ def _resume(args, safe) -> int:
     if not args.quiet:
         print(safe(f"Resuming {record.state.current_node} in a new run"), file=sys.stderr)
     workflow = Workflow(provider, root=settings.output_dir, review_checks=checks)
-    result = workflow.resume(args.directory, credential=settings.api_key, expected_task=record.task)
+    result = workflow.resume(args.directory, credential=settings.api_key, expected_task=record.task,
+                             expected_plan=record.metadata.plan, expected_update=record.updated_task)
     return _show_result(result, args, safe)
 
 
@@ -220,7 +244,7 @@ def _inspect(args, safe) -> int:
     from se02.inspection.summary import render_text, summarize
 
     try:
-        summary = summarize(inspect_run(args.directory))
+        summary = summarize(inspect_run(args.directory), show_cases=args.show_cases)
     except (OSError, ValueError, OverflowError, RecursionError):
         raise ValidationError("Run is missing, incomplete, or internally inconsistent") from None
     if args.json:

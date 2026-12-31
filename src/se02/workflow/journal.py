@@ -8,6 +8,7 @@ from uuid import uuid4
 from se02 import __version__
 from se02.domain.graph import MESSAGES, Route
 from se02.domain.plan import RunMetadata, RunPlan
+from se02.acceptance.evidence import Evidence, Suite
 from se02.domain import (AcceptancePlan, CodeArtifact, ExecutionEvent, FixResult, Message, ReviewReport,
                          RunState, Task, ValidationError)
 from se02.providers.telemetry import ProviderAttempt
@@ -41,12 +42,15 @@ class RunJournal:
         self.state = candidate
 
     def prepare(self, task: Task, plan: RunPlan, *, resumed_from: str | None = None,
-                reused_nodes: tuple[str, ...] = (), updated_task: Task | None = None) -> None:
+                reused_nodes: tuple[str, ...] = (), updated_task: Task | None = None,
+                suite: Suite | None = None) -> None:
         self.task_ref = self.store.save_task(task)
         self._artifacts.append(self.task_ref)
         metadata = RunMetadata(run_id=self.store.run_id, workflow_version=__version__, plan=plan,
                                resumed_from=resumed_from, reused_nodes=reused_nodes)
         self._artifacts.append(self.store.save_run_metadata(metadata))
+        if suite is not None:
+            self._artifacts.append(self.store.save_suite(suite))
         if updated_task:
             self.updated_ref = self.store.save_task_update(updated_task)
             self._artifacts.append(self.updated_ref)
@@ -101,7 +105,10 @@ class RunJournal:
         self.code_ref = self.store.save_code(code)
         self._artifacts.extend((self.code_ref, f"code/v{code.version}.json"))
 
-    def save_review(self, report: ReviewReport, code: CodeArtifact, index: int) -> None:
+    def save_review(self, report: ReviewReport, code: CodeArtifact, index: int, *,
+                    evidence: Evidence | None = None) -> None:
+        if evidence is not None:
+            self._artifacts.append(self.store.save_evidence(evidence))
         self.review_ref = self.store.save_review(report, code, review_index=index)
         self._artifacts.append(self.review_ref)
         self.send("reviewer", "workflow", "review", self.review_ref)

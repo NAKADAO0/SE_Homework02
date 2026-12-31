@@ -1,6 +1,7 @@
 """Shared entry-point policy. No terminal, HTTP server or filesystem dependencies."""
 
 from se02 import providers
+from se02.acceptance import Suite
 from se02.config import Settings
 from se02.domain import ValidationError
 
@@ -22,3 +23,21 @@ def check_input(value: str, credential: str | None, label: str) -> None:
         raise ValidationError(f"{label} must not contain the configured credential")
     if "\x00" in value or any(0xD800 <= ord(c) <= 0xDFFF for c in value):
         raise ValidationError(f"{label} must be UTF-8 text without null characters")
+
+
+def parse_acceptance(raw: str, credential: str | None) -> Suite:
+    suite = Suite.parse(raw)
+    check_input(raw, credential, "acceptance")
+
+    def check_value(item):
+        if isinstance(item, str):
+            check_input(item, credential, "acceptance")
+        elif isinstance(item, list):
+            for value in item:
+                check_value(value)
+        elif isinstance(item, dict):
+            for value in item.values():
+                check_value(value)
+
+    check_value(suite.to_dict())
+    return suite

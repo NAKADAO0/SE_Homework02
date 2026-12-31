@@ -1,0 +1,12 @@
+{
+  "function": "total",
+  "preserve_args": true,
+  "cases": [
+    {"id": "empty", "args": [[]], "expected": 0},
+    {"id": "single", "args": [[9]], "expected": 9},
+    {"id": "negative", "args": [[-7, -1]], "expected": -8},
+    {"id": "mixed", "args": [[5, -8, 2]], "expected": -1},
+    {"id": "zero", "args": [[2, 0, -2]], "expected": 0},
+    {"id": "repeated", "args": [[1, 1, 1, 1]], "expected": 4}
+  ]
+}

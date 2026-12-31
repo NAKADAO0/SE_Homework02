@@ -61,7 +61,9 @@ def _verify_branches(record: "RunArchive"):
                     or event.artifact_version != version or event.detail != MESSAGES[event.decision.reason]):
                 raise ValidationError("routing event does not match the saved version")
             prior = record.reviews[version - 2] if version > 1 else None
-            expected = graph.route(record.reviews[version - 1], prior, choice=event.decision.choice)
+            failed = bool(record.evidence and record.evidence[version - 1].status != "passed")
+            expected = graph.route(record.reviews[version - 1], prior, choice=event.decision.choice,
+                                   behavior_failed=failed)
             if expected != event.decision:
                 raise ValidationError("routing decision conflicts with review evidence")
             decisions.append(expected)
