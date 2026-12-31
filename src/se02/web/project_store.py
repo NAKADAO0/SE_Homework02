@@ -1,0 +1,186 @@
+"""Local project records. Only fixed artifact names live under a generated job id."""
+
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import re
+import stat
+from threading import RLock
+
+from se02.projects.archive import MAX_TOTAL, digest
+from se02.projects.changes import file_delta
+from .errors import ApiError
+
+_ID = re.compile("[a-f0-9]{32}")
+_ARTIFACTS = ("state.json", "delta.json", "project.zip")
+_METADATA = 4 * 1024 * 1024
+_UNAVAILABLE = "项目文件缺失或校验失败，下载已停用。"
+
+
+def _encode(data):
+    return json.dumps(data, ensure_ascii=False, allow_nan=False, sort_keys=True,
+                      separators=(",", ":")).encode("utf-8")
+
+
+def _safe_entry(path: Path):
+    try:
+        mode = path.lstat()
+    except FileNotFoundError:
+        return
+    if (stat.S_ISLNK(mode.st_mode) or getattr(mode, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or (not stat.S_ISDIR(mode.st_mode) and not stat.S_ISREG(mode.st_mode))):
+        raise ApiError(409, _UNAVAILABLE)
+
+
+def _read(path, limit, checksum=None):
+    _safe_entry(path)
+    with path.open("rb") as f:
+        data = f.read(limit + 1)
+    if len(data) > limit or (checksum is not None and digest(data) != checksum):
+        raise ApiError(409, _UNAVAILABLE)
+    return data
+
+
+class ProjectStore:
+    def __init__(self, root):
+        self.root = Path(root)
+        _safe_entry(self.root)
+        self.root.mkdir(exist_ok=True, parents=True)
+        self.lock = RLock()
+        self.records = {}
+        for folder in self.root.iterdir():
+            if not _ID.fullmatch(folder.name):
+                continue
+            try:
+                path = self._folder(folder.name)
+                sealed = json.loads(_read(path / "state.json", _METADATA))
+                row = sealed["data"]
+                if (row["id"] != folder.name or digest(_encode(row)) != sealed["sha256"]
+                        or row["status"] not in {"pending", "running", "succeeded", "needs_attention", "failed"}):
+                    continue
+                if row["status"] in {"pending", "running"}:
+                    row.update(status="failed", summary="服务已中断，请重新选择原始项目。")
+                    self.save(row)
+                self.records[row["id"]] = row
+            except (ApiError, ValueError, OSError, TypeError, RecursionError, KeyError):
+                continue
+
+    def _folder(self, ident):
+        if not isinstance(ident, str) or not _ID.fullmatch(ident):
+            raise ApiError(404, "项目记录不存在。")
+        _safe_entry(self.root)
+        folder = self.root / ident
+        _safe_entry(folder)
+        return folder
+
+    def create(self, row):
+        self._folder(row["id"]).mkdir(mode=0o700)
+        self.save(row)
+
+    def save(self, row):
+        ident = row["id"]
+        payload = _encode({"sha256": digest(_encode(row)), "data": row})
+        if len(payload) > _METADATA:
+            raise ValueError("Record too large")
+        with self.lock:
+            folder = self._folder(ident)
+            temporary = folder / "state.tmp"
+            with temporary.open("xb") as stream:
+                stream.write(payload)
+            os.replace(temporary, folder / "state.json")
+            self.records[ident] = deepcopy(row)
+
+    def finish(self, row, archive, scope, result):
+        items, details = [], []
+        for path, before in scope.items():
+            if path not in result.changes:
+                continue
+            after = result.changes[path]
+            delta = file_delta(before, after)
+            items.append(dict(path=path, added=delta["added"], removed=delta["removed"],
+                              whole_file=delta.get("whole_file", False), reason=result.reasons[path],
+                              kind="modified" if path in archive.entries else "added"))
+            details.append(dict(path=path, before=before, after=after))
+        info = _encode(details)
+        if len(info) > _METADATA:
+            raise ValueError("Source comparison too large")
+        folder = self._folder(row["id"])
+        with (folder / "delta.json").open("xb") as f:
+            f.write(info)
+        ready = dict(status=result.status, summary=result.summary, steps=result.steps, repairs=result.repairs,
+                     files=items, delta_sha256=digest(info),
+                     untouched=row["count"] - sum(f["kind"] == "modified" for f in items))
+        if result.status == "succeeded":
+            package = archive.export(result.changes, scope)
+            with (folder / "project.zip").open("xb") as f:
+                f.write(package)
+            ready.update(download_sha256=digest(package), download_size=len(package))
+        self.save(row | ready)
+
+    def history(self):
+        with self.lock:
+            keys = ("id", "filename", "status", "created_at", "count", "mode", "model")
+            rows = [{k: row[k] for k in keys} for row in self.records.values()]
+        return {"projects": sorted(rows, key=lambda x: x["created_at"], reverse=True)}
+
+    def _verified(self, ident):
+        if not isinstance(ident, str) or ident not in self.records:
+            raise ApiError(404, "项目记录不存在。")
+        row = deepcopy(self.records[ident])
+        details, package = [], None
+        if row["status"] in ("succeeded", "needs_attention"):
+            try:
+                folder = self._folder(ident)
+                sealed = json.loads(_read(folder / "state.json", _METADATA))
+                if sealed["data"] != row or sealed["sha256"] != digest(_encode(row)):
+                    raise ValueError
+                details = json.loads(_read(folder / "delta.json", _METADATA, row["delta_sha256"]))
+                if [d["path"] for d in details] != [d["path"] for d in row["files"]]:
+                    raise ValueError
+                if row["status"] == "succeeded":
+                    final = row["steps"][-1]
+                    if (not details or final["role"] != "reviewer" or final["model_verdict"] != "pass"
+                            or final["status"] != "pass" or final["local"]):
+                        raise ValueError
+                    package = _read(folder / "project.zip", 2 * MAX_TOTAL, row["download_sha256"])
+            except (ApiError, OSError, ValueError, TypeError, KeyError, IndexError, RecursionError):
+                row.update(status="failed", summary=_UNAVAILABLE, files=[], download_sha256=None)
+                return row, [], None
+        return row, details, package
+
+    def snapshot(self, ident):
+        with self.lock:
+            return self._verified(ident)[0]
+
+    def diff(self, ident, index):
+        with self.lock:
+            row, details, _ = self._verified(ident)
+        if row["status"] == "failed":
+            raise ApiError(409, _UNAVAILABLE)
+        if type(index) is not int or not 0 <= index < len(details):
+            raise ApiError(404, "没有这一项修改。")
+        item = details[index]
+        return item | file_delta(item["before"], item["after"])
+
+    def download(self, ident):
+        with self.lock:
+            row, _, package = self._verified(ident)
+        if row["status"] != "succeeded" or not package:
+            raise ApiError(409, "通过复审并完成文件校验后才能下载完整项目。")
+        return package
+
+    def discard(self, ident):
+        with self.lock:
+            folder = self._folder(ident)
+            if ident not in self.records:
+                raise ApiError(404, "项目记录不存在。")
+            if self.records[ident]["status"] in ("pending", "running"):
+                raise ApiError(409, "正在处理的项目不能移除。")
+            for name in (*_ARTIFACTS, "state.tmp"):
+                _safe_entry(folder / name)
+            for name in (*_ARTIFACTS, "state.tmp"):
+                (folder / name).unlink(missing_ok=True)
+            folder.rmdir()
+            del self.records[ident]
+        return {"discarded": True}

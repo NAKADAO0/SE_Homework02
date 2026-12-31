@@ -7,9 +7,12 @@ import time
 from urllib.parse import urlsplit
 from se02 import __version__
 from .manager import ApiError, ID, JobManager
+from se02.projects.example import sample
 
 # A 32 KiB source file can grow sixfold through JSON escaping.
 MAX_BODY = 256 * 1024
+# A 20 MiB ZIP encoded as base64 plus the selection and task fields.
+MAX_PROJECT_BODY = 28 * 1024 * 1024
 
 class LocalServer(ThreadingHTTPServer):
     daemon_threads = True
@@ -76,13 +79,34 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
             except OSError:
                 pass  # The response was already sent and the connection is closing.
 
+        def _project_get(self, path):
+            jobs = manager.projects
+            if path == "/api/projects":
+                self._json(200, jobs.history())
+                return
+            if path == "/api/projects/sample.zip":
+                self._send(200, sample(), "application/zip", filename="shop.zip")
+                return
+            match = re.fullmatch(r"/api/projects/([a-f0-9]{32})(?:/(download|files/([0-9]{1,3})))?", path)
+            if not match:
+                raise ApiError(404, "项目记录不存在。")
+            ident, action, index = match.groups()
+            if action == "download":
+                self._send(200, jobs.download(ident), "application/zip", filename=f"project-{ident[:8]}.zip")
+            elif index is not None:
+                self._json(200, jobs.diff(ident, int(index)))
+            else:
+                self._json(200, jobs.snapshot(ident))
+
         def _dispatch(self, method):
             body_read = False
             try:
                 host = self._host()
                 path = self._path()
                 if method == 'POST':
-                    if path not in ('/api/runs', '/api/plan'):
+                    discard = re.fullmatch(r"/api/projects/([a-f0-9]{32})/discard", path)
+                    upload = path in ("/api/projects", "/api/projects/preview")
+                    if path not in ('/api/runs', '/api/plan') and not upload and not discard:
                         raise ApiError(404,'Not found')
                     if self.headers.get_all('Origin',[]) != ['http://' + host] or self.headers.get_all('X-SE02-Request',[]) != ['1']:
                         raise ApiError(403,'Same-origin JSON request required')
@@ -93,9 +117,9 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
                     if self.headers.get('Transfer-Encoding') or len(lengths)!=1 or not re.fullmatch(r'[0-9]+',lengths[0]):
                         raise ApiError(400,'A valid Content-Length is required')
                     length = int(lengths[0])
-                    if length>MAX_BODY:
-                        raise ApiError(413,'Request body exceeds 256 KiB')
-                    self.connection.settimeout(5)
+                    if length > (MAX_PROJECT_BODY if upload else MAX_BODY):
+                        raise ApiError(413, "ZIP 请求超过 28 MiB。" if upload else "Request body exceeds 256 KiB")
+                    self.connection.settimeout(30 if upload else 5)
                     raw = self.rfile.read(length)
                     body_read = True
                     if len(raw)!=length:
@@ -111,12 +135,22 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
                         body = json.loads(raw.decode('utf-8'),object_pairs_hook=unique,parse_constant=lambda value: (_ for _ in ()).throw(ValueError('nonfinite number')))
                     except (ValueError, UnicodeError, RecursionError):
                         raise ApiError(400,'Invalid JSON body') from None
-                    if path == "/api/plan":
+                    if discard:
+                        if body != {}:
+                            raise ApiError(400, "无效的移除请求。")
+                        self._json(200, manager.projects.discard(discard[1]))
+                    elif path == "/api/projects/preview":
+                        self._json(200, manager.projects.preview(body))
+                    elif path == "/api/projects":
+                        self._json(202, manager.submit_project(body))
+                    elif path == "/api/plan":
                         self._json(200, manager.preview(body))
                     else:
                         self._json(202, manager.submit(body))
                     return
-                if path == '/api/config':
+                if path == "/api/projects" or path.startswith("/api/projects/"):
+                    self._project_get(path)
+                elif path == '/api/config':
                     self._json(200,manager.config())
                 elif path == '/api/agents':
                     self._json(200, manager.catalog())
