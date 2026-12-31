@@ -66,6 +66,18 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 4 13 8-13 8Z" fill="currentColor" stroke="none"/></svg>
           <span id="run-label">运行示例</span>
         </button>
+        <div class="plan-row">
+          <label class="plan-option" for="with-analyst">
+            <input id="with-analyst" type="checkbox">
+            <span>需求分析 Agent</span>
+          </label>
+          <span id="analyst-hint">先确定验收用例，逐轮对照源码。</span>
+          <div id="requirements-field" hidden>
+            <label for="task-requirement">预期功能与边界条件</label>
+            <textarea id="task-requirement" rows="2" maxlength="10000"
+              placeholder="例如，total(values) 返回整数列表之和，空列表返回 0。"></textarea>
+          </div>
+        </div>
       </form>
       <div class="note"><span id="mode-note"></span><span class="keys">Ctrl + Enter</span></div>
       <p role="alert" id="error" hidden></p>
@@ -100,6 +112,7 @@
         <section class="card details" aria-label="审查与协作记录">
           <div class="tabs" role="group" aria-label="工作流详情">
             <button data-pane="reviews" aria-pressed="true">审查意见</button>
+            <button data-pane="criteria" aria-pressed="false" hidden>验收用例</button>
             <button data-pane="messages" aria-pressed="false">角色消息<span id="message-count"></span></button>
             <button data-pane="events" aria-pressed="false">事件记录</button>
           </div>

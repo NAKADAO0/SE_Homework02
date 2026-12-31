@@ -13,8 +13,8 @@ const scenarios = {
   repair_pass: "修复后通过", direct_pass: "首次审查通过",
   always_reject: "持续退回", call_failure: "模拟调用失败",
 };
-const roles = { user: "用户", coder: "编码", reviewer: "审查", fixer: "修复", workflow: "工作流" };
-const kinds = { task: "任务", code: "源码", review: "审查报告", fix: "修复记录" };
+const roles = { user: "用户", analyst: "需求分析", coder: "编码", reviewer: "审查", fixer: "修复", workflow: "工作流" };
+const kinds = { task: "任务", criteria: "验收用例", code: "源码", review: "审查报告", fix: "修复记录" };
 const previews = {
   repair_pass: ["coder", "review_0", "repair_1", "review_1"],
   direct_pass: ["coder", "review_0"],
@@ -67,6 +67,12 @@ function updateControls() {
   $("use-demo").setAttribute("aria-pressed", String(demo));
   $("use-file").setAttribute("aria-pressed", String(!demo));
   const live = Boolean(app.config?.live_available);
+  const planned = $("with-analyst").checked;
+  $("requirements-field").hidden = demo || !planned;
+  $("analyst-hint").textContent = demo
+    ? "先确定验收用例，逐轮对照源码。"
+    : "按你提供的要求生成验收用例，会增加一次模型请求。";
+  document.querySelector("[data-pane=criteria]").hidden = !planned;
   const file = $("source-file").files[0];
   const valid = file && /\.py$/i.test(file.name) && file.size > 0 && file.size <= 32768;
   $("file-info").textContent = file
@@ -77,15 +83,18 @@ function updateControls() {
     : live
       ? "运行时会将源码发送给已配置的模型。上传的代码不会在本机执行。"
       : "上传需要在服务端配置模型和 SE02_API_KEY。可先切回离线示例。";
-  for (const id of ["scenario", "max-repairs", "source-file", "use-demo", "use-file"]) {
+  for (const id of ["scenario", "max-repairs", "source-file", "use-demo", "use-file",
+                    "with-analyst", "task-requirement"]) {
     $(id).disabled = app.busy;
   }
-  $("send-task").disabled = app.busy || !app.config || (!demo && (!live || !valid));
+  const missingTask = !demo && planned && !$("task-requirement").value.trim();
+  $("send-task").disabled = app.busy || !app.config || missingTask || (!demo && (!live || !valid));
   $("run-label").textContent = app.busy ? "运行中…" : demo ? "运行示例" : "上传并审查";
   $("open-history").disabled = app.busy;
 }
 
 function nodeLabel(name) {
+  if (name === "analyst") return "需求分析";
   if (name === "coder") return "编码";
   if (name === "upload") return "载入源码";
   if (name === "review_0") return "首次审查";
@@ -108,6 +117,10 @@ function renderSteps() {
   $("steps").replaceChildren();
   if (!run) {
     const file = app.mode === "file";
+    if ($("with-analyst").checked) {
+      stage("analyst", "", "建立验收用例");
+      if (!file && $("scenario").value === "call_failure") return;
+    }
     const nodes = file ? ["upload", "review_0", "repair_1", "review_1", "repair_2", "review_2"]
       : previews[$("scenario").value];
     for (const name of nodes.slice(0, 2 + 2 * Number($("max-repairs").value))) {
@@ -126,6 +139,7 @@ function renderSteps() {
     const review = event.node.startsWith("review_") && run.reviews.find(r => r.artifact_version === version);
     let kind = {completed:"good", failed:"bad", running:"busy"}[event.status];
     let detail = statuses[event.status];
+    if (event.node === "analyst" && run.criteria) detail = run.criteria.cases.length + " 条验收用例";
     if (review && event.status === "completed") {
       kind = review.verdict === "pass" ? "good" : "bad";
       detail = review.verdict === "pass" ? "通过" : "退回修改";
@@ -252,6 +266,58 @@ function renderReviews(run) {
   if (pending(run)) entry("正在运行").append(el("p", "minor", "完成后将按版本显示审查意见。"));
 }
 
+function focusEvidence(version, line) {
+  app.version = version;
+  app.view = "code";
+  renderCode();
+  const row = $("code").querySelectorAll(".line")[line - 1];
+  if (!row) {
+    notify("源码预览仅显示前 600 行，请复制完整源码核对第 " + line + " 行。");
+    return;
+  }
+  row.classList.add("focused");
+  row.scrollIntoView({block:"nearest", inline:"nearest"});
+}
+
+function renderCriteria(run) {
+  if (!run.criteria) {
+    const message = pending(run) ? "正在生成验收用例…" : "需求分析未完成，请查看事件记录。";
+    entry("需求分析").append(el("p", "minor", message));
+    return;
+  }
+  const labels = { normal: "常规", boundary: "边界", error: "异常" };
+  const outcomes = { met: "满足", missed: "未满足", blocked: "待核对" };
+  const last = run.review?.assessments || [];
+  const count = last.filter(item => item.status === "met").length;
+  const intro = el("div", "case-intro");
+  intro.append(el("strong", "", last.length ? "最新审查 · " + count + "/" + last.length + " 项满足"
+                                            : "等待本轮审查"),
+               el("span", "", "静态判断，未执行代码"));
+  $("detail").append(intro);
+  for (const test of run.criteria.cases) {
+    const card = entry(labels[test.kind] + " · " + test.case_id);
+    card.classList.add("case-card");
+    card.append(el("code", "case-example", test.example + " → " + test.expected));
+    for (const report of run.reviews) {
+      const item = report.assessments.find(a => a.case_id === test.case_id);
+      const v = report.artifact_version;
+      const row = el("div", "case-check");
+      const caption = "v" + v + " " + outcomes[item.status] + (item.line ? " · L" + item.line : "");
+      const link = el(item.line ? "button" : "span", "tag " + (item.status === "met" ? "pass" : "fail"), caption);
+      if (item.line) {
+        link.dataset.case = item.case_id;
+        link.dataset.version = v;
+        link.setAttribute("aria-label", "查看 " + test.case_id + " 依据，" + caption);
+        link.onclick = () => focusEvidence(v, item.line);
+      }
+      const reason = el("p", "", item.reason);
+      if (item.issue_id) reason.append(el("code", "", " · " + item.issue_id));
+      row.append(link, reason);
+      card.append(row);
+    }
+  }
+}
+
 function renderDetail() {
   const run = app.run;
   $("detail").replaceChildren();
@@ -260,14 +326,16 @@ function renderDetail() {
     b.setAttribute("aria-pressed", String(b.dataset.pane === app.tab));
   });
   if (!run) {
-    if (app.tab !== "reviews") {
+    if (app.tab === "criteria") {
+      entry("需求分析").append(el("p", "", "启动后根据题面确定正常输入和边界用例。每一轮都将核对同一组用例，点击判断标签可以查看对应源码。"));
+    } else if (app.tab !== "reviews") {
       entry("尚未运行").append(el("p", "minor", "启动工作流后可在这里核对实际记录。"));
     } else if (app.mode === "demo") {
       const notes = {
         repair_pass: "初稿会在空列表时返回 None。审查角色指出问题后，修复角色会按意见修改，再次交由审查角色判断。",
         always_reject: "每轮审查都会退回代码。观察工作流如何在修复次数耗尽时停止，并保留最后一轮意见。",
         direct_pass: "初稿满足示例要求。审查通过后将跳过修复，终稿与初稿相同。",
-        call_failure: "模拟编码阶段的服务调用失败。工作流会保存失败节点，并停用终稿下载。",
+        call_failure: "模拟首次模型请求失败。工作流会保存失败节点，并停用终稿下载。",
       };
       const scenario = $("scenario").value;
       const noRepairs = Number($("max-repairs").value) === 0;
@@ -284,6 +352,8 @@ function renderDetail() {
   }
   if (app.tab === "reviews") {
     renderReviews(run);
+  } else if (app.tab === "criteria") {
+    renderCriteria(run);
   } else if (app.tab === "messages") {
     for (const item of run.messages) {
       const block = entry(roles[item.sender] + " → " + roles[item.receiver], kinds[item.kind]);
@@ -362,6 +432,11 @@ async function readRun(id) {
     do {
       const run = await request("/api/runs/" + id);
       if (generation !== app.generation) return;
+      if (!app.run) {
+        $("with-analyst").checked = Boolean(run.with_analyst);
+        if (run.with_analyst && run.filename) $("task-requirement").value = run.task;
+        app.tab = run.with_analyst ? "criteria" : "reviews";
+      }
       app.run = run;
       app.version = run.versions.at(-1)?.version || 0;
       app.mode = run.mode === "mock" ? "demo" : "file";
@@ -384,7 +459,8 @@ async function readRun(id) {
 
 async function buildRequest() {
   const max_repairs = Number($("max-repairs").value);
-  if (app.mode === "demo") return {mode:"mock", scenario:$("scenario").value, max_repairs};
+  const with_analyst = $("with-analyst").checked;
+  if (app.mode === "demo") return {mode:"mock", scenario:$("scenario").value, max_repairs, with_analyst};
   const file = $("source-file").files[0];
   if (!file || file.size > 32768 || !/\.py$/i.test(file.name)) throw new Error("请选择 32 KiB 内的 .py 文件。");
   let source;
@@ -395,7 +471,9 @@ async function buildRequest() {
     throw new Error("无法读取源码，请检查文件是否为 UTF-8 编码。");
   }
   if (!source.trim() || source.includes("\0")) throw new Error("文件为空或包含空字符。");
-  return {mode:"http", filename:file.name, source, max_repairs};
+  const body = {mode:"http", filename:file.name, source, max_repairs, with_analyst};
+  if (with_analyst) body.task = $("task-requirement").value.trim();
+  return body;
 }
 
 $("composer").addEventListener("submit", async event => {
@@ -416,7 +494,12 @@ $("composer").addEventListener("submit", async event => {
 
 $("use-demo").onclick = () => reset("demo");
 $("use-file").onclick = () => reset("file");
-$("source-file").onchange = () => reset("file");
+$("source-file").onchange = () => {
+  $("task-requirement").value = "";
+  reset("file");
+};
+$("with-analyst").onchange = () => reset(app.mode);
+$("task-requirement").oninput = () => app.run ? reset(app.mode) : updateControls();
 $("scenario").onchange = () => reset("demo");
 $("max-repairs").onchange = () => reset(app.mode);
 $("version").onchange = event => {
