@@ -49,3 +49,17 @@ Get-Content dist/SE_Homework02-source.zip.sha256
 两条命令报告的摘要应相同，大小写可以不同。解压包中的 `MANIFEST.json` 列出每个文件的大小和摘要。测试会连续打包两次，在独立目录运行四个离线场景，核对退出码、软件版本和修复次数。
 
 [节点完成顺序](../tests/test_run_journal.py)、[不同预算的分支](../tests/test_review_plan.py)、[版本记录与旧历史兼容](../tests/test_run_metadata.py)及[解压包测试](../tests/test_distribution.py)可分别复跑。
+
+## 5. 检查运行历史与网页
+
+运行 [记录一致性测试](../tests/test_run_inspection.py) 和 [Web 下载校验](../tests/test_web_inspection.py)。缺失版本、错配审查、伪造消息去向、乱序事件或截断的日志都应阻止下载。失败记录也可以复核，检查成功并不改变原终态。
+
+浏览器检查是可选开发依赖，使用临时目录、随机本机端口和固定模型响应。应用启动和标准库测试不要求 Playwright。先按上文设置 `PYTHONPATH`。
+
+```powershell
+python -m pip install "playwright>=1.49,<2"
+python -m playwright install chromium --only-shell
+python scripts/check_workbench.py
+```
+
+验收覆盖四种离线场景、零修复预算、桌面与窄屏、恢复历史记录、从 v1 视图下载已通过复审的 v2、UTF-8 上传及原始字节保留。

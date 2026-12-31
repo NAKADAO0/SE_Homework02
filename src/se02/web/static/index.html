@@ -1,29 +1,118 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SE_02 · 协作工作区</title><link rel="stylesheet" href="/styles.css"><script src="/app.js" defer></script></head>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FlowReview · Python 审查工作流</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script defer src="/app.js"></script>
+</head>
 <body>
-<div class="workspace">
-  <aside id="sidebar" class="sidebar" aria-label="任务侧栏">
-    <div class="brand"><span class="brand-mark">〈/〉</span><div>Code Review<small>AGENT WORKSPACE</small></div><button id="sidebar-close" class="mobile-only plain" aria-label="关闭侧栏">×</button></div>
-    <button id="new-task" class="new-task">＋ 上传文件</button>
-    <div class="section-label">工作区</div><div class="project"><span>▧</span><div>SE_02<small>代码文件审查</small></div><span class="dot"></span></div>
-    <div class="history-heading"><span class="section-label">最近任务</span><button id="refresh-history" class="plain" aria-label="刷新任务历史">↻</button></div>
-    <nav id="history" aria-label="任务历史"><p class="muted">还没有任务，从一个需求开始。</p></nav>
-    <div class="sidebar-bottom"><span class="dot"></span><span id="connection-text">正在连接本地服务…</span><small>本地工作区 · 密钥由服务端管理</small></div>
-  </aside>
-  <main>
-    <header class="topbar"><div class="breadcrumbs"><button id="sidebar-open" class="plain mobile-only" aria-label="打开侧栏" aria-expanded="false" aria-controls="sidebar">☰</button><span>SE_02</span><span class="muted">/</span><strong id="task-title">上传文件</strong></div><button id="toggle-inspector" class="panel-toggle" aria-controls="inspector" aria-expanded="true">任务产物 ⇥</button></header>
-    <div class="work-area">
-      <section class="conversation" aria-label="协作流程">
-        <div id="conversation-scroll" class="conversation-scroll">
-          <section id="welcome" class="welcome"><div class="welcome-mark">〈/〉</div><div class="eyebrow">UPLOAD. REVIEW. REPAIR.</div><h1>上传文件，开始代码审查。</h1><p>选择需要检查的 Python 文件。<br>沿用 CLI 的 API 和模型，审查并在需要时修复。</p><div class="upload-guide"><p>① 上传 UTF-8 编码的 .py 文件（最大 32 KiB）</p><p>② 查看模型审查、修复与复审进度</p><p>③ 对比原文件和修复版本，下载通过审查的代码</p></div></section>
-          <section id="task-content" class="task-content" hidden><div class="task-heading"><span class="eyebrow">WORKFLOW SESSION</span><span id="run-status" class="status-badge" role="status"></span></div><h1 id="run-heading"></h1><div id="user-message" class="user-message"></div><div id="agent-timeline" class="agent-timeline"></div><div id="result-message" class="result-message" role="status"></div></section>
+  <header class="bar">
+    <div class="wrap bar-inner">
+      <div class="brand">
+        <svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true">
+          <rect x="1" y="1" width="38" height="38" rx="11" fill="#133b3a"/>
+          <path d="M12 12v15m0-7h10q6 0 6-6v-2" stroke="#92efd4" stroke-width="2.3" fill="none"/>
+          <g fill="#e1fff7"><circle cx="12" cy="12" r="3.3"/><circle cx="12" cy="28" r="3.3"/><circle cx="28" cy="12" r="3.3"/></g>
+        </svg>
+        <strong>FlowReview</strong>
+        <span class="divider"></span><span class="subbrand">Python 审查工作流</span>
+      </div>
+      <span class="connection"><i></i><span id="connection">正在连接</span></span>
+      <button id="open-history" class="light">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2"/></svg>
+        运行记录 <span id="history-count">0</span>
+      </button>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="setup" aria-labelledby="page-title">
+      <div class="row heading">
+        <h1 id="page-title">审查工作台</h1>
+        <div class="switch" aria-label="任务来源" role="group">
+          <button id="use-demo" aria-pressed="true">离线示例</button>
+          <button id="use-file" aria-pressed="false">上传代码</button>
         </div>
-        <div class="composer-area"><div id="error-banner" role="alert" hidden></div><form id="composer" class="composer"><label for="source-file" class="upload-label">上传待检查的 Python 文件</label><input id="source-file" type="file" accept=".py,text/x-python" aria-describedby="file-info"><p id="file-info" class="muted">尚未选择文件 · UTF-8 · 最大 32 KiB</p><div class="composer-controls"><div class="composer-options"><span>CLI 同款模型</span><label>修复 <select id="max-repairs" aria-label="最多修复次数"><option value="0">0 次</option><option value="1">1 次</option><option value="2" selected>2 次</option></select></label></div><button id="send-task" type="submit" aria-label="上传并审查">上传并审查 ↑</button></div></form><p id="mode-note" class="mode-note"></p><div class="composer-footnote"><span>上传文件仅供模型分析，不在本机执行。</span><span>Ctrl + Enter 运行</span></div></div>
-      </section>
-      <aside id="inspector" class="inspector" aria-label="任务产物"><div class="inspector-heading"><strong>任务产物</strong><span class="file-badge">PYTHON</span></div><div class="inspector-tabs" role="tablist" aria-label="产物类型"><button id="tab-code" data-tab="code" role="tab" aria-selected="true" aria-controls="artifact-content">代码</button><button id="tab-diff" data-tab="diff" role="tab" aria-selected="false" aria-controls="artifact-content">差异</button><button id="tab-review" data-tab="review" role="tab" aria-selected="false" aria-controls="artifact-content">审查</button><button id="tab-logs" data-tab="logs" role="tab" aria-selected="false" aria-controls="artifact-content">日志</button></div><div class="artifact-toolbar"><select id="version-select" aria-label="代码版本" disabled><option>暂无版本</option></select><button id="copy-code" class="plain" disabled>复制代码</button><button id="download-code" class="download" disabled>下载</button></div><div id="artifact-content" class="artifact-content" role="tabpanel" aria-labelledby="tab-code" tabindex="0"><div class="artifact-empty"><div>〈/〉</div><h3>代码将在这里呈现</h3><p>查看原始文件与修复后的版本，<br>以及 Agent 的审查意见。</p><pre># your next idea
-# starts here.</pre></div></div><div class="inspector-footer"><span class="dot"></span>上传 → 审查 → 修复 → 复审</div></aside>
-    </div><footer class="statusbar"><span id="model-label">SE_02 · 本地工作区</span><span>Python · 代码文件审查</span></footer>
+      </div>
+      <form id="composer" class="card">
+        <div id="demo-input">
+          <label for="scenario">演示场景</label>
+          <select id="scenario">
+            <option value="repair_pass">修复后通过</option>
+            <option value="direct_pass">首次审查通过</option>
+            <option value="always_reject">持续退回</option>
+            <option value="call_failure">模拟调用失败</option>
+          </select>
+        </div>
+        <div id="demo-desc" class="description">
+          <strong>求和函数的空输入处理</strong>
+          <p>实现 <code>total(values)</code>，空列表应返回 <code>0</code>。</p>
+        </div>
+        <div id="upload-input" hidden>
+          <label for="source-file">选择 Python 源文件</label>
+          <input id="source-file" type="file" accept=".py,text/x-python" aria-describedby="file-info">
+          <p id="file-info">UTF-8 编码，最大 32 KiB</p>
+        </div>
+        <div id="budget">
+          <label for="max-repairs">最多修复</label>
+          <select id="max-repairs">
+            <option value="0">0 次</option>
+            <option value="1">1 次</option>
+            <option value="2" selected>2 次</option>
+          </select>
+        </div>
+        <button id="send-task" class="primary" type="submit" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 4 13 8-13 8Z" fill="currentColor" stroke="none"/></svg>
+          <span id="run-label">运行示例</span>
+        </button>
+      </form>
+      <div class="note"><span id="mode-note"></span><span class="keys">Ctrl + Enter</span></div>
+      <p role="alert" id="error" hidden></p>
+    </section>
+    <section aria-labelledby="run-title" id="workspace">
+      <div class="row run-heading">
+        <h2 id="run-title">工作流预览</h2>
+        <span id="status" role="status">尚未运行</span>
+        <span id="run-info"></span>
+      </div>
+      <ol class="track" id="steps" aria-label="工作流步骤"></ol>
+      <div class="panes">
+        <section class="card source">
+          <div class="row panel-heading">
+            <h2 id="file-title">total.py</h2>
+            <div class="switch" role="group" aria-label="源码视图">
+              <button data-view="code" aria-pressed="true">代码</button>
+              <button data-view="diff" aria-pressed="false" disabled>差异</button>
+            </div>
+          </div>
+          <div id="code" tabindex="0" aria-label="代码内容"></div>
+          <div class="row actions">
+            <select id="version" aria-label="代码版本" disabled><option>暂无版本</option></select>
+            <span class="spacer"></span>
+            <button id="copy" class="plain" disabled>复制代码</button>
+            <button id="download" class="light" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+              下载终稿
+            </button>
+          </div>
+        </section>
+        <section class="card details" aria-label="审查与协作记录">
+          <div class="tabs" role="group" aria-label="工作流详情">
+            <button data-pane="reviews" aria-pressed="true">审查意见</button>
+            <button data-pane="messages" aria-pressed="false">角色消息<span id="message-count"></span></button>
+            <button data-pane="events" aria-pressed="false">事件记录</button>
+          </div>
+          <div id="detail" tabindex="0"></div>
+        </section>
+      </div>
+    </section>
+    <footer><span id="version-label">FlowReview</span><span>运行记录保存在本机</span></footer>
   </main>
-</div><button id="sidebar-backdrop" class="backdrop" aria-label="关闭任务侧栏" hidden></button><div id="toast" role="status" hidden></div>
-</body></html>
+  <dialog id="history" aria-labelledby="history-title">
+    <div class="row"><h2 id="history-title">运行记录</h2><button class="light" id="close-history">关闭</button></div>
+    <div id="history-list"></div>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

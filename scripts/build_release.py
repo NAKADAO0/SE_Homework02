@@ -29,7 +29,7 @@ def allowed(relative: Path) -> bool:
     if any(".env" in part.lower() or SECRET_NAME.search(part) for part in parts):
         return False
     return (relative.as_posix() in ROOT_FILES
-            or relative.as_posix() == "scripts/build_release.py"
+            or relative.as_posix() in {"scripts/build_release.py", "scripts/check_workbench.py"}
             or (len(parts) >= 3 and parts[:2] == ("docs", "screenshots") and relative.suffix.lower() == ".png")
             or (len(parts) >= 5 and parts[:4] == ("src", "se02", "web", "static")
                 and relative.suffix.lower() in {".html", ".css", ".js"})

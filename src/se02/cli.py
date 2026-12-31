@@ -51,6 +51,9 @@ def parser() -> CliParser:
     acm.add_argument('--output-dir', default='runs/maxsum')
     acm.add_argument('--json', action='store_true', help='print the persisted workflow result as JSON')
     acm.add_argument('--quiet', action='store_true', help='suppress progress on stderr')
+    inspect = commands.add_parser("inspect", help="validate and summarize a saved workflow without rerunning it")
+    inspect.add_argument("directory", type=Path, help="directory containing state.json")
+    inspect.add_argument("--json", action="store_true", help="print a summary without source or prompt text")
     return root
 
 
@@ -65,10 +68,21 @@ def _submission(path: str | Path) -> CodeArtifact:
                         explanation='用户提交的初始源码。')
 
 
+def _print_json(value, safe) -> None:
+    """Mask string values before encoding so redaction never changes JSON syntax."""
+    def clean(item):
+        if isinstance(item, dict):
+            return {k: clean(v) for k, v in item.items()}
+        if isinstance(item, (list, tuple)):
+            return [clean(v) for v in item]
+        return safe(item) if isinstance(item, str) else item
+    print(json.dumps(clean(value), ensure_ascii=False))
+
+
 def _show_result(result: RunResult, args, safe) -> int:
     """Keep JSON, exit status, and persistence diagnostics common to all commands."""
     if args.json:
-        print(safe(json.dumps(result.to_dict(), ensure_ascii=False)))
+        _print_json(result.to_dict(), safe)
         return result.exit_code
 
     directory = Path(result.run_dir)
@@ -133,6 +147,22 @@ def _run(args, safe) -> int:
     return _show_result(result, args, safe)
 
 
+def _inspect(args, safe) -> int:
+    from se02.inspection import inspect_run
+    from se02.inspection.summary import render_text, summarize
+
+    try:
+        summary = summarize(inspect_run(args.directory))
+    except (OSError, ValueError, OverflowError, RecursionError):
+        raise ValidationError("Run is missing, incomplete, or internally inconsistent") from None
+    if args.json:
+        _print_json(summary, safe)
+    else:
+        print(safe(render_text(summary)))
+    # This command validates stored evidence, including evidence of unsuccessful workflows.
+    return 0
+
+
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
     secret = os.environ.get('SE02_API_KEY')
@@ -142,6 +172,8 @@ def main(argv=None) -> int:
         return rendered.replace(secret, '[REDACTED]') if secret else rendered
 
     try:
+        if args.command == "inspect":
+            return _inspect(args, safe)
         if args.command == 'acm-review':
             return _acm_review(args, safe)
         return _run(args, safe)

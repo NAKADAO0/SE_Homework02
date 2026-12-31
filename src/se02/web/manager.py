@@ -2,7 +2,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timezone
-import difflib
 import json
 import os
 from pathlib import Path
@@ -13,11 +12,12 @@ from uuid import uuid4
 from se02 import __version__
 from se02.application import DEMO_TASK, build_http_provider, check_input
 from se02.config import Settings
-from se02.domain import CodeArtifact, ExecutionEvent, ReviewReport, RunState, Task, ValidationError
-from se02.domain.plan import RunMetadata
+from se02.domain import CodeArtifact, ExecutionEvent, Task, ValidationError
+from .projection import completed_view, public_event
 from se02.providers import MockProvider
 from se02.workflow import Workflow, WorkflowConfig
 
+INTERRUPTED = 'Server restarted before completion; resume is not supported.'
 ID = re.compile(r'[a-f0-9]{32}\Z')
 SCENARIOS = {'direct_pass','repair_pass','always_reject','call_failure'}
 TERMINAL = {'succeeded','failed','needs_attention'}
@@ -128,7 +128,7 @@ class JobManager:
                 # Stored references are never accepted as paths; derived artifacts use fixed names.
                 job['result'] = None
                 if job['status'] in ('running','pending'):
-                    job.update(status='failed', error='Server restarted before completion; resume is not supported.')
+                    job.update(status='failed', error=INTERRUPTED)
                 self._jobs[job['id']] = self.safe(job)
                 self._save(job)
             except (OSError, ValueError, TypeError, ValidationError, ApiError):
@@ -136,7 +136,7 @@ class JobManager:
 
     def runs(self):
         with self._lock:
-            return {'runs':[self.safe({**{k:j[k] for k in ('id','title','status','mode','created_at','repair_count')},'filename':j.get('filename')})
+            return {'runs':[self.safe({**{k:j[k] for k in ('id','title','status','mode','scenario','created_at','repair_count')},'filename':j.get('filename')})
                 for j in sorted(self._jobs.values(), key=lambda j:j['created_at'], reverse=True)]}
 
     def submit(self, body):
@@ -231,86 +231,50 @@ class JobManager:
         # refs only originate from fixed names below, never API parameters/metadata.
         return self._directory('artifacts',job['id'],core,*Path(ref).parts)
 
+    def _active_events(self, job):
+        """Read only complete journal lines while writers may still be publishing versions."""
+        path = self._artifact(job, "events.jsonl")
+        if not path.exists():
+            return []
+        rows = _shared_bytes(path).split(b"\n")[:-1]
+        if len(rows) > 128:
+            raise ValueError("Too many events")
+        events = []
+        for raw in rows:
+            event = ExecutionEvent.from_dict(json.loads(raw.decode("utf-8")))
+            if event.run_id != job["core_run_id"]:
+                raise ValueError("Event belongs to a different run")
+            events.append(public_event(event))
+        return events
+
     def snapshot(self, identifier):
         if not ID.fullmatch(identifier):
-            raise ApiError(404,'Run not found')
+            raise ApiError(404, "Run not found")
         with self._lock:
             if identifier not in self._jobs:
-                raise ApiError(404,'Run not found')
+                raise ApiError(404, "Run not found")
             job = deepcopy(self._jobs[identifier])
-        snapshot = {k:job[k] for k in ('id','title','task','mode','scenario','status','created_at','repair_count','current_node','error','result')}
-        snapshot.update(plan=None, workflow_version=None, events=[],versions=[],reviews=[],review=None,diff='')
-        corrupt = False
-        if job['core_run_id']:
-            try:
-                for version in (1,2,3):
-                    artifact_path = self._artifact(job,f'code/v{version}.json')
-                    if not artifact_path.exists():
-                        continue
-                    artifact = CodeArtifact.from_dict(self._read_json(artifact_path))
-                    source_path = self._artifact(job,f'code/v{version}.py')
-                    if source_path.stat().st_size>2*1024*1024 or _shared_bytes(source_path) != artifact.source.encode('utf-8') or artifact.version!=version:
-                        raise ValueError('mismatched code')
-                    snapshot['versions'].append({'version':version,'source':artifact.source})
-                for index in (0,1,2):
-                    path = self._artifact(job,f'reviews/review_{index}.json')
-                    if path.exists():
-                        snapshot['reviews'].append(ReviewReport.from_dict(self._read_json(path)).to_dict())
-                events_path = self._artifact(job,'events.jsonl')
-                if events_path.exists():
-                    if events_path.stat().st_size>2*1024*1024:
-                        raise ValueError('event log too large')
-                    event_text = _shared_bytes(events_path).decode('utf-8')
-                    lines = event_text.splitlines()
-                    if job['status'] in ('pending','running') and event_text and not event_text.endswith('\n'):
-                        lines = lines[:-1]  # A concurrent append has not published its whole line yet.
-                    for line in lines:
-                        try:
-                            event = ExecutionEvent.from_dict(json.loads(line))
-                            if event.run_id != job['core_run_id']:
-                                raise ValueError('event from wrong run')
-                            value = event.to_dict()
-                            # Adapter errors can include machine paths; keep API diagnostics fixed.
-                            if value['status']=='failed':
-                                value['detail']='Request or workflow step failed.'
-                            snapshot['events'].append(value)
-                        except (ValueError, ValidationError):
-                            corrupt = True
-                if job['status'] in TERMINAL:
-                    state_path = self._artifact(job,'state.json')
-                    if state_path.exists():
-                        state = RunState.from_dict(self._read_json(state_path))
-                        if state.run_id != job['core_run_id'] or (job['status']=='succeeded' and state.status!='succeeded'):
-                            raise ValueError('state from wrong run')
-                        # Validate refs without ever opening caller-controlled paths.
-                        allowed = re.compile(r'(task\.json|run\.json|code/v[1-3]\.(py|json)|reviews/review_[0-2]\.json|fixes/fix_v[23]\.json|messages/[a-f0-9]{32}\.json)\Z')
-                        if any(not allowed.fullmatch(ref) for ref in state.artifact_refs+state.message_refs):
-                            raise ValueError('invalid state refs')
-                        if any(not self._artifact(job,ref).is_file() for ref in state.artifact_refs+state.message_refs):
-                            raise ValueError('missing referenced artifact')
-                        if "run.json" in state.artifact_refs:
-                            metadata = RunMetadata.from_dict(self._read_json(self._artifact(job, "run.json")))
-                            plan = metadata.plan
-                            entry = "upload" if "uploaded_source" in job else "task"
-                            if (metadata.run_id != state.run_id or plan.entry != entry
-                                    or plan.max_repairs != job["max_repairs"]
-                                    or state.repair_count > plan.max_repairs):
-                                raise ValueError("stored plan does not match this run")
-                            snapshot.update(plan=plan.to_dict(), workflow_version=metadata.workflow_version)
-                    elif job['status']=='succeeded':
-                        raise ValueError('missing success state')
-            except (OSError, ValueError, ValidationError, ApiError, TypeError):
-                corrupt = True
-        if snapshot['versions']:
-            latest = snapshot['versions'][-1]
-            snapshot['review'] = next((r for r in reversed(snapshot['reviews']) if r['artifact_version']==latest['version']),None)
-            if len(snapshot['versions'])>1:
-                first = snapshot['versions'][0]
-                snapshot['diff'] = ''.join(difflib.unified_diff(first['source'].splitlines(keepends=True),latest['source'].splitlines(keepends=True),fromfile=f"v{first['version']}.py",tofile=f"v{latest['version']}.py"))
-        if job['status']=='succeeded' and (not snapshot['versions'] or not snapshot['review'] or snapshot['review']['verdict']!='pass'):
-            corrupt = True
-        if corrupt and job['status'] not in ('pending','running'):
-            snapshot.update(status='failed',error='Stored artifacts are incomplete or invalid; download is unavailable.',result=None)
+        keys = ("id", "title", "task", "mode", "scenario", "status", "created_at",
+                "repair_count", "max_repairs", "current_node", "error", "result")
+        snapshot = {key: job[key] for key in keys}
+        snapshot.update(plan=None, workflow_version=None, filename=job.get("filename"),
+                        inspection=None, events=[], versions=[], reviews=[], review=None,
+                        messages=[], fixes=[], diff="")
+        if job["status"] == "failed" and job["result"] is None and job["error"] == INTERRUPTED:
+            return self.safe(snapshot)
+        try:
+            if job["status"] not in TERMINAL:
+                if job["core_run_id"]:
+                    snapshot["events"] = self._active_events(job)
+            elif job["core_run_id"]:
+                folder = self._artifact(job, "state.json").parent
+                snapshot.update(completed_view(folder, job))
+            elif job["status"] != "failed":
+                raise ValueError("Missing run identifier")
+        except (OSError, ValueError, ApiError, TypeError, RecursionError, OverflowError):
+            if job["status"] in TERMINAL:
+                snapshot.update(status="failed", result=None,
+                                error="Stored artifacts are incomplete or invalid; download is unavailable.")
         return self.safe(snapshot)
 
     def download(self, identifier):

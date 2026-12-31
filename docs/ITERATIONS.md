@@ -1,5 +1,22 @@
 # 三角色工作流的迭代记录
 
+## 0.6.0 · 历史核验与可操作的离线工作台
+
+基于 [PR #1](https://github.com/NAKADAO0/SE_Homework02/pull/1) 的 [8162767](https://github.com/NAKADAO0/SE_Homework02/commit/8162767ad20669fed19277f6c8e4369448dfe10e) 继续开发。首轮工作流的[跨平台检查](https://github.com/NAKADAO0/SE_Homework02/actions/runs/52885975806)与本轮增量分别可查。
+
+| 提交 | 本轮改动 | 验证 |
+| --- | --- | --- |
+| [882627d](https://github.com/NAKADAO0/SE_Homework02/commit/882627d7f2270751c5edc3c818528b3cb53f661d) | 限制历史文件名、大小和 JSONL 完整性 | test_run_reader.py |
+| [497e7d8](https://github.com/NAKADAO0/SE_Homework02/commit/497e7d8f557d2333ad72b0a428d68d6138359492) | 核对源码、版本、报告和修复说明 | test_run_inspection.py |
+| [8a30219](https://github.com/NAKADAO0/SE_Homework02/commit/8a302192bb29d4eff49522112919dedfa43a8196) | 核对消息路由、节点顺序和请求重试 | TimelineTests |
+| [c6af9de](https://github.com/NAKADAO0/SE_Homework02/commit/c6af9de354331fd14f61ca5f7ac390ff61822bf3) | 从命令行查看已保存的运行 | test_inspect_cli.py |
+| [bd47957](https://github.com/NAKADAO0/SE_Homework02/commit/bd47957ede61300d0179219fc9fe32b2c65ee316) | 网页使用同一份已核验记录决定能否下载 | test_web_inspection.py |
+| [2fb95db](https://github.com/NAKADAO0/SE_Homework02/commit/2fb95db1c5c159f280b5d75d608568193f181d5c) | 对被拒绝的上传限时读取剩余数据，避免连接重置 | test_web.py |
+| [35f8164](https://github.com/NAKADAO0/SE_Homework02/commit/35f8164674d2f3739f9af19440bbeba339ffb103) | 提供离线场景、版本对比、消息、事件和历史记录 | [操作步骤](WEB_UI.md) |
+| [de78348](https://github.com/NAKADAO0/SE_Homework02/commit/de78348db960ec270031edc1b3c9041c7e4e3e5a) | 增加桌面与窄屏浏览器验收 | [验收脚本](../scripts/check_workbench.py) |
+
+在独立目录运行 0.4.0 的四个离线场景，再交由新检查器读取。四种原始终态均能复核，旧记录的工作流版本和预算仍为空。可用 [CLI 指南](CLI_GUIDE.md) 在本地复现当前版流程。
+
 ## 0.5.0 · 可核对的运行过程
 
 1. [087db6c](https://github.com/NAKADAO0/SE_Homework02/commit/087db6cc413814790dd7f5557726ee7692d0a157) 拆分单次运行记录，完成事件等待产物、消息和状态保存。
@@ -12,7 +29,7 @@
 
 ## 0.4.0 · 导入基线
 
-本仓库从已有的三角色工作流开始记录。保留任务输入、上传源码、审查与修复循环、文件持久化、离线示例和标准库 HTTP 接口。运行日志、个人提交包和服务凭据独立保存。
+本仓库从已有的三角色工作流 [96fdcf5](https://github.com/NAKADAO0/SE_Homework02/commit/96fdcf582179c63027feef9700dc8642a63b36b8) 开始记录。保留任务输入、上传源码、审查与修复循环、文件持久化、离线示例和标准库 HTTP 接口。运行日志、个人提交包和服务凭据独立保存。
 
 ```powershell
 $env:PYTHONPATH = (Resolve-Path .\src).Path

@@ -1,0 +1,124 @@
+"""Reconcile the state index, versioned artifacts, messages and events."""
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from se02.domain import (CodeArtifact, ExecutionEvent, FixResult, Message, ReviewReport,
+                         RunState, Task, ValidationError)
+from se02.domain.plan import RunMetadata
+from se02.storage.reader import RunReader
+from .timeline import validate_timeline
+
+
+@dataclass(frozen=True, slots=True)
+class RunArchive:
+    """Full local view. Consumers must select public fields before presenting it."""
+
+    state: RunState
+    metadata: RunMetadata | None
+    task: Task | None
+    versions: tuple[CodeArtifact, ...]
+    reviews: tuple[ReviewReport, ...]
+    fixes: tuple[FixResult, ...]
+    messages: tuple[Message, ...]
+    events: tuple[ExecutionEvent, ...]
+
+
+def _messages(reader, state):
+    rows = reader.records("messages.jsonl") if reader.exists("messages.jsonl") else []
+    if len(rows) != len(state.message_refs) or len(set(state.message_refs)) != len(rows):
+        raise ValidationError("Message index does not match the journal")
+    messages = []
+    for row, ref in zip(rows, state.message_refs):
+        item = Message.from_dict(row)
+        name = f"messages/{item.message_id}.json"
+        if item.run_id != state.run_id or name != ref or item.payload_ref not in state.artifact_refs:
+            raise ValidationError("Unexpected message owner or reference")
+        document = reader.document(name)
+        if document != row or Message.from_dict(document) != item:
+            raise ValidationError("Message document and journal differ")
+        messages.append(item)
+    return tuple(messages)
+
+
+def _outputs(reader, state):
+    refs = state.artifact_refs
+    known = ["task.json", "run.json"]
+    versions, reports, fixes = [], [], []
+    for version in (1, 2, 3):
+        path, meta = f"code/v{version}.py", f"code/v{version}.json"
+        review = f"reviews/review_{version - 1}.json"
+        fix = f"fixes/fix_v{version}.json"
+        known.extend([path, meta])
+        if version > 1:
+            known.append(fix)
+        known.append(review)
+        if path not in refs:
+            if meta in refs or review in refs or fix in refs:
+                raise ValidationError("Orphaned version metadata, review or fix")
+            continue
+        if version != len(versions) + 1 or meta not in refs:
+            raise ValidationError("Missing version or code descriptor")
+        artifact = CodeArtifact.from_dict(reader.document(meta))
+        if artifact.version != version or reader.read(path) != artifact.source.encode("utf-8"):
+            raise ValidationError("Source and recorded version do not match")
+        if version > 1:
+            if len(reports) != version - 1 or fix not in refs:
+                raise ValidationError("New version lacks its preceding review or fix")
+            change = FixResult.from_dict(reader.document(fix))
+            change.validate_for(versions[-1], reports[-1])
+            if change.code_artifact != artifact:
+                raise ValidationError("Fix does not describe the published code")
+            fixes.append(change)
+        versions.append(artifact)
+        if review in refs:
+            report = ReviewReport.from_dict(reader.document(review))
+            report.validate_for(artifact)
+            reports.append(report)
+    # Never open an arbitrary reference supplied by state.json.
+    if tuple(name for name in known if reader.exists(name)) != refs:
+        raise ValidationError("Artifact index does not match the published files")
+    return tuple(versions), tuple(reports), tuple(fixes)
+
+
+def _validate_outcome(record: RunArchive):
+    state, metadata = record.state, record.metadata
+    if metadata:
+        if metadata.run_id != state.run_id or state.repair_count > metadata.plan.max_repairs:
+            raise ValidationError("Run metadata or repair budget is inconsistent")
+    if state.status == "failed":
+        if state.repair_count not in (len(record.fixes), len(record.fixes) + 1):
+            raise ValidationError("Invalid repair count for failed run")
+        return
+    if (not record.versions or len(record.reviews) != len(record.versions)
+            or state.repair_count != len(record.fixes)):
+        raise ValidationError("Incomplete final version or repair count")
+    verdict = record.reviews[-1].verdict
+    if ((state.status == "succeeded") != (verdict == "pass")
+            or state.current_node != f"review_{state.repair_count}"):
+        raise ValidationError("Terminal state does not match the final review")
+    if state.status == "needs_attention" and metadata and state.repair_count != metadata.plan.max_repairs:
+        raise ValidationError("Repair budget was not exhausted")
+
+
+def inspect_run(directory: str | Path) -> RunArchive:
+    """Read exactly one terminal run. Never import or execute a recorded source file."""
+    reader = RunReader(directory)
+    state = RunState.from_dict(reader.document("state.json"))
+    if state.run_id != reader.root.name or state.status not in {"succeeded", "needs_attention", "failed"}:
+        raise ValidationError("Expected a terminal run in its own run directory")
+    task = Task.from_dict(reader.document("task.json")) if "task.json" in state.artifact_refs else None
+    if task is None and not (state.status == "failed" and state.current_node == "setup"):
+        raise ValidationError("Missing task")
+    metadata = None
+    if "run.json" in state.artifact_refs:
+        metadata = RunMetadata.from_dict(reader.document("run.json"))
+    versions, reports, fixes = _outputs(reader, state)
+    messages = _messages(reader, state)
+    events = tuple(ExecutionEvent.from_dict(row) for row in reader.records("events.jsonl"))
+    if not events or any(event.run_id != state.run_id for event in events):
+        raise ValidationError("Missing events or event from another run")
+    record = RunArchive(state, metadata, task, versions, reports, fixes, messages, events)
+    _validate_outcome(record)
+    validate_timeline(record)
+    return record

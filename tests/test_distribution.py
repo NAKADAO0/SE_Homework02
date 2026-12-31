@@ -32,6 +32,7 @@ class DistributionTests(unittest.TestCase):
             checkout = folder / "unpacked"
             with zipfile.ZipFile(releases[0]) as package:
                 self.assertIsNone(package.testzip())
+                self.assertIn("scripts/check_workbench.py", package.namelist())
                 manifest = json.loads(package.read("MANIFEST.json"))
                 self.assertEqual(set(package.namelist()), set(manifest["files"]) | {"MANIFEST.json"})
                 self.assertEqual(manifest["version"], __version__)
@@ -63,3 +64,14 @@ class DistributionTests(unittest.TestCase):
                     self.assertEqual(record["workflow_version"], manifest["version"])
                     self.assertEqual(record["run_id"], state["run_id"])
                     self.assertLessEqual(repairs, record["plan"]["max_repairs"])
+                    inspected = subprocess.run(
+                        [sys.executable, "-B", "-m", "se02", "inspect", str(directory), "--json"],
+                        cwd=checkout, env=env, encoding="utf-8", capture_output=True, timeout=30,
+                    )
+                    self.assertEqual(inspected.returncode, 0, inspected.stderr + inspected.stdout)
+                    report = json.loads(inspected.stdout)
+                    self.assertEqual((report["status"], report["repair_count"]), (status, repairs))
+                    self.assertEqual(report["workflow_version"], manifest["version"])
+                    self.assertEqual(report["provider_attempts"], 0)
+                    self.assertEqual(report["message_count"], len(state["message_refs"]))
+                    self.assertNotIn("source", report)

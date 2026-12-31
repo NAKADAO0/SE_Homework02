@@ -39,15 +39,18 @@ class MockProvider:
                                   verdict="fail" if rejected else "pass", issues=issues,
                                   summary="本次审查未通过：空输入边界返回值不符合要求，需要修复。" if rejected else "本次审查通过：代码逻辑简洁正确，空输入边界处理符合要求。")
         else:
+            rejected_again = self.scenario == "always_reject"
             next_version = request.code.version + 1
+            note = ("保留原始缺陷，演示修复次数用尽时如何退出。" if rejected_again
+                    else "直接调用 sum(values)，空列表的结果为 0。")
             result = FixResult(
                 code_artifact=CodeArtifact(
                     artifact_id=f"mock-v{next_version}", version=next_version,
                     parent_version=request.code.version,
-                    source=BAD_CODE if self.scenario == "always_reject" else GOOD_CODE,
-                    explanation="已按审查意见修复空列表返回 None 的问题，直接返回 sum(values)。",
+                    source=BAD_CODE if rejected_again else GOOD_CODE,
+                    explanation=note,
                 ),
-                changes={i.issue_id: f"已修复问题：{i.description}" for i in request.review.issues},
+                changes={issue.issue_id: note for issue in request.review.issues},
             )
             result.validate_for(request.code, request.review)
         return json.dumps(result.to_dict(), ensure_ascii=False, allow_nan=False)

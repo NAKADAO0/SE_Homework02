@@ -1,33 +1,47 @@
-# 本地工作区 UI
+# 在浏览器中检查一次工作流
 
-从项目根目录安装后运行以下命令。
+需要 Python 3.11 或以上版本。应用本身只依赖标准库。在项目根目录执行以下命令，Linux 和 macOS 把第一行换成 `export PYTHONPATH=src`。
 
 ```powershell
-python -m se02.web --port 8763 --config config.example.toml
+$env:PYTHONPATH = (Resolve-Path .\src).Path
+python -m se02.web --port 8763
 ```
 
-打开 `http://127.0.0.1:8763`。仅绑定本机回环地址，需要 Python 3.11+，无需第三方运行依赖。终端 Ctrl+C 停止服务。
+打开 [FlowReview 工作台](http://127.0.0.1:8763)，终端按 Ctrl+C 停止服务。默认只监听本机回环地址。本地文件包含上传原文和模型返回的代码，请勿公开运行目录。
 
-网页只接受待检查的 Python 文件：UTF-8、`.py`、非空、最大32 KiB。选择文件后上传并审查；原文直接保存为v1，再交给审查Agent，需要时最多修复两轮并复审。前端不再提供需求生成或Mock选择。上传文件不在本机执行；本系统提供模型静态审查，不执行pytest。
+## 离线演示
 
-网页和CLI使用同一个load_config及HttpProvider，配置文件同为config.example.toml：base_url=https://api.deepseek.com，model=deepseek-flash；环境变量覆盖规则、SE02_API_KEY、超时和重试均与CLI相同。密钥只保留在服务端。缺失密钥会禁用提交，环境改变后需重启。
+选择“修复后通过”，保留两次修复上限。点击“运行示例”后，编码、初审、修复和复审会各执行一次。固定响应只用于演示控制流程。查看 v1 与 v2 的逐行差异，核对问题 `EMPTY_SUM`、修复说明和 v2 审查结果。角色消息记录任务、代码、报告和修复产物的去向，事件记录显示节点状态和跳过原因。
 
-单个工作流在后台执行，并发新任务返回409。文件名只作展示，不作为保存路径；保留原文件内容及修复后的版本，可比较差异、查看报告、下载通过审查的代码。
+| 场景 | 默认上限为 2 时的结果 | 是否允许下载 |
+| --- | --- | --- |
+| 首次审查通过 | v1 被接受，修复节点跳过 | 是 |
+| 修复后通过 | v1 被退回，v2 通过 | 是 |
+| 持续退回 | v3 仍不满足要求，转交人工 | 否 |
+| 模拟调用失败 | 编码阶段失败，保留失败事件 | 否 |
 
-历史只来自 `runs/web/ui_metadata` 登记的任务，工作流产物位于 `runs/web/artifacts`。不会扫描其他CLI运行或私密目录。进度事件先由核心工作流落盘，浏览器再轮询读取真实日志、源码、审查与差异。历史不支持恢复执行；重启前未完成的任务标记失败。损坏的元数据忽略，损坏产物显示错误并禁止下载。只有成功且产物和对应审查完整的运行可下载Python文件。
+上限设为 0 时，第一次退回就需要人工处理。运行记录同时保留上传和离线示例，单次只执行一个任务。服务重启后可以打开已完成的记录，中断的任务不会自动续跑。
 
-从 0.5.0 起，运行结束后还会核对工作流版本记录、输入方式和允许的修复次数。较早的历史记录没有这些字段，界面仍可读取原有代码与报告。
+## 上传自己的源码
 
-## HTTP 接口
+按[模型配置说明](CLI_GUIDE.md)设置服务端环境变量，随后执行 `python -m se02.web --port 8763 --config config.example.toml`。密钥由服务端读取。未配置时网页仍可运行离线示例。
 
-所有错误为 `{error: message}`。写请求必须同源、`Content-Type: application/json` 和 `X-SE02-Request: 1`，正文不超过256KiB（容纳文件的JSON转义开销）；未知字段拒绝。Host 必须是当前端口的127.0.0.1或localhost，POST Origin必须与Host完全相同。任务ID仅32位小写十六进制。
+选择“上传代码”，提供非空的 UTF-8 `.py` 文件，最大 32 KiB。点击“上传并审查”会将代码交给配置的服务，请先移除敏感内容。原文件作为 v1 直接进入审查，保留 BOM 和原始换行。工作流不在本机运行上传的代码。通过审查的版本仍需人工验证功能。
 
-- `GET /api/config`：model、live_available、max_repairs、version。
-- `GET /api/runs`：`{runs:[{id,title,status,mode,created_at,repair_count,filename}]}`，最近优先。网页只显示filename存在的文件上传记录。
-- `POST /api/runs`：网页发送 `{filename, source, mode:"http", max_repairs}`，返回202 `{id}`。filename为不含路径的.py文件名，source为UTF-8文本，模式只能http。为了兼容已有自动化，服务内部仍保留旧task/mode/scenario协议，网页不使用它。
-- `GET /api/runs/<id>`：id、title、task、mode、scenario、status、created_at、repair_count、current_node、events、versions、review、reviews、diff、error、result。
-- `GET /api/runs/<id>/download`：仅完整成功终态，返回附件Python源码；其他状态409。
+“复制代码”复制当前查看的版本。“下载终稿”每次都重新核对持久化记录，只允许下载已通过最后一次审查的最终源码。差异视图比较首版和末版，按文本行显示，代码预览最多显示 600 行。
 
-versions为真实落盘的`[{version,source}]`；events含phase=node/provider；reviews含真实ReviewReport；review是匹配最新版代码的最新报告；diff为首版与最新版的unified diff。result在本次完成时包含status、final_code_ref、final_review_ref、persistence_errors，运行中及历史恢复可为null。不会返回绝对运行路径、原始服务响应或密钥。错误详情使用安全固定文本，诊断可结合服务端本地工作流产物查看。
+## 本机接口
 
-测试接口可注入`JobManager(root=临时目录, provider_factory=lambda: provider)`，通过`make_server('127.0.0.1', 0, manager)`启动随机端口；完成后关闭HTTP服务及manager。生产入口固定使用runs/web专用目录。
+写请求需要同源的 `Origin`、`Content-Type: application/json` 和 `X-SE02-Request: 1`。单个请求体最多 256 KiB。
+
+| 路径 | 用途 |
+| --- | --- |
+| GET /api/config | 工作流版本、模型名、在线服务可用性和默认修复上限 |
+| GET /api/runs | 最近优先的任务记录，包含场景和可选文件名 |
+| POST /api/runs | 新任务返回 HTTP 202 和任务 ID。已有任务运行时返回 409 |
+| GET /api/runs/&lt;id&gt; | 执行期间显示完整事件行，结束后核对并返回版本、审查、变更、消息、差异与运行摘要 |
+| GET /api/runs/&lt;id&gt;/download | 成功时返回最终 Python 文件，其余终态返回 409 |
+
+离线请求的 JSON 示例为 `{"mode":"mock","scenario":"repair_pass","max_repairs":2}`。上传请求使用 `{"mode":"http","filename":"example.py","source":"print(1)","max_repairs":1}`。任务生成接口仍可传入 `mode` 与 `task` 启动三角色流程。
+
+Web 任务索引位于 `runs/web/ui_metadata`，工作流原始目录位于 `runs/web/artifacts/<任务 ID>/<运行 ID>`。可用 [inspect](CLI_GUIDE.md) 对后者做独立复核。HTTP 接口仅供本机使用，未设置身份认证。
