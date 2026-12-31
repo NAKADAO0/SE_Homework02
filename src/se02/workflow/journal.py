@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from se02 import __version__
 from se02.domain.plan import RunMetadata, RunPlan
-from se02.domain import (CodeArtifact, ExecutionEvent, FixResult, Message, ReviewReport,
+from se02.domain import (AcceptancePlan, CodeArtifact, ExecutionEvent, FixResult, Message, ReviewReport,
                          RunState, Task, ValidationError)
 from se02.providers.telemetry import ProviderAttempt
 from se02.storage import ArtifactStore
@@ -26,6 +26,7 @@ class RunJournal:
         self._artifacts: list[str] = []
         self._messages: list[str] = []
         self.task_ref: str | None = None
+        self.criteria_ref: str | None = None
         self.code_ref: str | None = None
         self.review_ref: str | None = None
 
@@ -85,6 +86,10 @@ class RunJournal:
         self._save(candidate)
         self._node_event("running", version)
 
+    def save_criteria(self, criteria: AcceptancePlan) -> None:
+        self.criteria_ref = self.store.save_criteria(criteria)
+        self._artifacts.append(self.criteria_ref)
+
     def save_initial(self, code: CodeArtifact) -> None:
         self.code_ref = self.store.save_code(code)
         self._artifacts.extend((self.code_ref, f"code/v{code.version}.json"))
@@ -102,7 +107,7 @@ class RunJournal:
         self._artifacts.extend((self.code_ref, f"code/v{version}.json", fix_ref))
         self.send("fixer", "workflow", "fix", fix_ref)
 
-    def complete(self, version: int, detail: str) -> None:
+    def complete(self, version: int | None, detail: str) -> None:
         self._save(self.state)
         self._node_event("completed", version, detail)
 

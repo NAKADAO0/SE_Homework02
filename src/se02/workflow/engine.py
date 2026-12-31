@@ -3,7 +3,7 @@
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from se02.agents import Agent, CodingAgent, RepairAgent, ReviewAgent
+from se02.agents import Agent, CodingAgent, RepairAgent, RequirementsAgent, ReviewAgent
 from se02.domain import CodeArtifact, ExecutionEvent, Role, Task, ValidationError
 from se02.domain.plan import RunPlan
 from se02.providers import Provider
@@ -29,6 +29,7 @@ class Workflow:
         self.on_event = on_event
         self.root = Path(root)
         self.agents: dict[Role, Agent] = {
+            "analyst": RequirementsAgent(provider),
             "coder": CodingAgent(provider),
             "reviewer": ReviewAgent(provider),
             "fixer": RepairAgent(provider),
@@ -56,12 +57,15 @@ class Workflow:
         if initial_code is not None and (not isinstance(initial_code, CodeArtifact) or initial_code.version != 1):
             raise ValidationError("initial_code must be a version 1 CodeArtifact")
         plan = RunPlan(entry="upload" if initial_code is not None else "task",
-                       max_repairs=config.max_repairs, review_checks=self._checks)
+                       max_repairs=config.max_repairs, review_checks=self._checks,
+                       with_analyst=config.with_analyst)
         # Creation errors propagate. No run exists yet to receive a failed snapshot.
         journal = RunJournal(ArtifactStore.create(self.root), self.on_event)
         runner = NodeRunner(task, dict(self.agents), journal)
         try:
             journal.prepare(task, plan)
+            if plan.with_analyst:
+                runner = runner.analyze()
             code = runner.initial(initial_code)
             for step in plan.rounds():
                 report = runner.review(step, code)

@@ -11,6 +11,7 @@ from se02.domain.base import Contract, relative_ref
 @dataclass(frozen=True, kw_only=True)
 class WorkflowConfig(Contract):
     max_repairs: Literal[0, 1, 2] = 2
+    with_analyst: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)

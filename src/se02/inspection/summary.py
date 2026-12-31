@@ -19,6 +19,8 @@ def summarize(archive: RunArchive) -> dict:
             # The fixer addresses a previous issue. Only the next review can accept the change.
             "addressed_ids": sorted(archive.fixes[index - 1].changes) if index else [],
         })
+        if archive.criteria is not None and report:
+            versions[-1]["cases"] = {item.case_id: item.status for item in report.assessments}
     state, metadata = archive.state, archive.metadata
     return {
         "run_id": state.run_id,
@@ -56,6 +58,8 @@ def render_text(data: dict) -> str:
             labels.append("针对 " + ", ".join(item["addressed_ids"]))
         if item["issues"]:
             labels.append("审查发现 " + ", ".join(i["id"] for i in item["issues"]))
+        if item.get("cases"):
+            labels.append("验收 " + "  ".join(f"{key}={value}" for key, value in item["cases"].items()))
         lines.append("  ".join(labels))
     lines.extend(f'{step["node"]}  {step["status"]}' for step in data["steps"])
     return "\n".join(lines)

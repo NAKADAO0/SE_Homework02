@@ -7,7 +7,7 @@ import tempfile
 from uuid import uuid4
 
 from se02.domain import (
-    CodeArtifact, ExecutionEvent, FixResult, Message, ReviewReport, RunState,
+    AcceptancePlan, CodeArtifact, ExecutionEvent, FixResult, Message, ReviewReport, RunState,
     StorageError, Task, ValidationError,
 )
 from se02.domain.plan import RunMetadata
@@ -108,6 +108,10 @@ class ArtifactStore:
 
     def save_task(self, task: Task) -> str:
         return self._atomic_write("task.json", _json(task.to_dict()))
+
+    def save_criteria(self, criteria: AcceptancePlan) -> str:
+        criteria.validate_for(Task.from_dict(self._read("task.json")))
+        return self._atomic_write("criteria.json", _json(criteria.to_dict()))
 
     def save_code(self, artifact: CodeArtifact) -> str:
         if artifact.parent_version is not None:

@@ -1,12 +1,12 @@
 """One node at a time: construct inputs, invoke the role and save validated output."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal, overload
 
 from se02.agents import Agent, AgentInput, AgentOutput
 from se02.agents.base import validate_output
-from se02.domain import CodeArtifact, FixResult, ReviewReport, Role, Task, ValidationError
+from se02.domain import AcceptancePlan, CodeArtifact, FixResult, ReviewReport, Role, Task, ValidationError
 from se02.domain.plan import ReviewRound
 from se02.providers.telemetry import attempt_scope
 from .journal import RunJournal
@@ -17,6 +17,10 @@ class NodeRunner:
     task: Task
     agents: Mapping[Role, Agent]
     journal: RunJournal
+    criteria: AcceptancePlan | None = None
+
+    @overload
+    def _invoke(self, role: Literal["analyst"], context: AgentInput) -> AcceptancePlan: ...
 
     @overload
     def _invoke(self, role: Literal["coder"], context: AgentInput) -> CodeArtifact: ...
@@ -29,12 +33,23 @@ class NodeRunner:
 
     def _invoke(self, role: Role, context: AgentInput, *, repair_count: int | None = None) -> AgentOutput:
         version = context.code.version if context.code else None
+        if self.criteria is not None:
+            self.journal.send("analyst", role, "criteria", self.journal.criteria_ref)
+            context = replace(context, criteria=self.criteria)
         self.journal.start(version, repair_count=repair_count)
         with attempt_scope(self.journal.attempt):
             output = self.agents[role].run(context)
         # Custom agents have to honor the same role and version constraints.
         validate_output(role, output, context)
         return output
+
+    def analyze(self) -> "NodeRunner":
+        self.journal.select("analyst")
+        self.journal.send("user", "analyst", "task", self.journal.task_ref)
+        criteria = self._invoke("analyst", AgentInput(task=self.task))
+        self.journal.save_criteria(criteria)
+        self.journal.complete(None, f"已为 {criteria.function_name} 确定 {len(criteria.cases)} 条验收用例。")
+        return replace(self, criteria=criteria)
 
     def initial(self, uploaded: CodeArtifact | None) -> CodeArtifact:
         if uploaded is not None:
@@ -61,6 +76,9 @@ class NodeRunner:
         self.journal.select(step.review_node)
         self._deliver("reviewer", step, code)
         report = self._invoke("reviewer", AgentInput(task=self.task, code=code))
+        if self.criteria is not None:
+            # The workflow binds the report to exactly what was sent, independently of model output.
+            report = replace(report, criteria_sha256=self.criteria.digest())
         self.journal.save_review(report, code, step.version - 1)
         verdict = "审查通过" if report.verdict == "pass" else f"审查未通过（发现 {len(report.issues)} 项问题）"
         self.journal.complete(code.version, f"本次审查结论【{verdict}】：{report.summary}")

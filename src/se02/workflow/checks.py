@@ -1,9 +1,10 @@
 """Optional, ordered local checks for the reviewer role."""
 
+import ast
 from collections.abc import Callable, Sequence
 
 from se02.agents import Agent, AgentInput
-from se02.domain import CodeArtifact, ReviewIssue, ReviewReport, Task, ValidationError
+from se02.domain import CaseAssessment, CodeArtifact, ReviewIssue, ReviewReport, Task, ValidationError
 
 
 ReviewCheck = Callable[[Task, CodeArtifact], ReviewIssue | None]
@@ -23,6 +24,21 @@ def check_python_syntax(task: Task, code: CodeArtifact) -> ReviewIssue | None:
     return None
 
 
+def _entry_point(context: AgentInput) -> ReviewIssue | None:
+    """Check the target definition without importing or calling the submission."""
+    problem = check_python_syntax(context.task, context.code)
+    if problem is not None:
+        return problem
+    name = context.criteria.function_name
+    tree = ast.parse(context.code.source)
+    if not any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name
+               for node in tree.body):
+        return ReviewIssue(issue_id="MISSING_ENTRY_POINT", severity="blocker",
+                           description=f"未找到验收要求中的顶层函数 {name}。",
+                           suggestion=f"保留已有功能并提供 {name} 函数。")
+    return None
+
+
 class _CheckedReviewer:
     role = "reviewer"
 
@@ -33,14 +49,22 @@ class _CheckedReviewer:
     def run(self, context: AgentInput):
         if context.code is None:
             raise ValidationError("reviewer requires code")
+        issue = _entry_point(context) if context.criteria else None
         for check in self.checks:
-            issue = check(context.task, context.code)
-            if issue is None:
+            if issue is not None:
+                break
+            if context.criteria and check is check_python_syntax:
                 continue
+            issue = check(context.task, context.code)
+        if issue is not None:
             if not isinstance(issue, ReviewIssue):
                 raise ValidationError("review check must return ReviewIssue or None")
+            cases = context.criteria.cases if context.criteria else ()
+            blocked = tuple(CaseAssessment(case_id=case.case_id, status="blocked",
+                                           issue_id=issue.issue_id, reason="本地检查未通过，尚无法核对行为。")
+                            for case in cases)
             return ReviewReport(
-                artifact_version=context.code.version, verdict="fail", issues=(issue,),
+                artifact_version=context.code.version, verdict="fail", issues=(issue,), assessments=blocked,
                 summary=f"本地检查未通过（{issue.issue_id}）。{issue.description}",
             )
         return self.reviewer.run(context)
@@ -53,4 +77,4 @@ def with_review_checks(reviewer: Agent, checks: Sequence[ReviewCheck]) -> Agent:
     ordered = tuple(checks)
     if not all(callable(check) for check in ordered):
         raise ValidationError("each review check must be callable")
-    return _CheckedReviewer(reviewer, ordered) if ordered else reviewer
+    return _CheckedReviewer(reviewer, ordered)

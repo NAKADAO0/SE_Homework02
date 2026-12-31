@@ -1,6 +1,6 @@
 """Pure review decisions. The policy never reads or writes a run directory."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from .base import Contract, identifier
@@ -41,6 +41,7 @@ class RunPlan(Contract):
     max_repairs: Literal[0, 1, 2]
     review_checks: tuple[Literal["python_syntax", "custom"], ...] = ()
     schema_version: Literal[1] = 1
+    with_analyst: bool = field(default=False, metadata={"omit_default": True})
 
     def rounds(self) -> tuple[ReviewRound, ...]:
         first = "user" if self.entry == "upload" else "coder"
