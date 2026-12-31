@@ -49,6 +49,11 @@ def parser() -> CliParser:
         sub.add_argument('--output-dir')
         sub.add_argument('--json', action='store_true')
         sub.add_argument('--quiet', action='store_true', help='suppress progress on stderr')
+    compare = commands.add_parser("compare", help="compare offline repair limits 0, 1 and 2 in parallel")
+    compare.add_argument("--scenario", choices=SCENARIOS, default="repair_pass")
+    compare.add_argument("--with-analyst", action="store_true")
+    compare.add_argument("--output-dir", type=Path, default=Path("runs"))
+    compare.add_argument("--json", action="store_true")
     resume = commands.add_parser("resume", help="retry a failed or interrupted run in a new directory")
     resume.add_argument("directory", type=Path)
     resume.add_argument("--provider", choices=("http", "mock"), required=True)
@@ -197,6 +202,26 @@ def _inspect(args, safe) -> int:
     return 0
 
 
+def _compare(args, safe) -> int:
+    from se02.comparison import compare_demo
+
+    data = compare_demo(args.output_dir, args.scenario, args.with_analyst)
+    if args.json:
+        _print_json(data, safe)
+    else:
+        for item in data["branches"]:
+            print(safe(f"上限 {item['max_repairs']} · {item['status']} · 修复 {item['repair_count']} 次"
+                       f" · 消息 {item['messages']} 条 · {item['run_dir']}"))
+        best = data["minimum_passing_budget"]
+        if not data["comparable"]:
+            print("运行失败或输入不一致，无法比较。")
+        elif best is None:
+            print("三个上限均未通过审查，需要人工处理。")
+        else:
+            print(f"本例通过审查的最小修复上限为 {best} 次。")
+    return 0
+
+
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
     secret = os.environ.get('SE02_API_KEY')
@@ -206,6 +231,8 @@ def main(argv=None) -> int:
         return rendered.replace(secret, '[REDACTED]') if secret else rendered
 
     try:
+        if args.command == "compare":
+            return _compare(args, safe)
         if args.command == "resume":
             return _resume(args, safe)
         if args.command == "inspect":
