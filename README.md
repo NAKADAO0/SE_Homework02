@@ -2,7 +2,7 @@
 
 编码 Agent 生成第一个 Python 版本，审查 Agent 决定是否退回，修复 Agent 根据问题清单产生下一版。每一次复审都绑定对应的代码版本。也可以直接上传自己的文件，保留原始代码，从审查开始。
 
-[查看 0.6.0 的迭代与验证记录](docs/ITERATIONS.md) · [架构和数据契约](Design.md) · [使用文档](docs/CLI_GUIDE.md)
+[架构和数据契约](Design.md) · [使用文档](docs/CLI_GUIDE.md) · [验收用例](docs/ACCEPTANCE.md)
 
 ## 三分钟复现
 
@@ -10,7 +10,6 @@
 
 ```powershell
 $env:PYTHONPATH = (Resolve-Path .\src).Path
-python -m se02 --version
 python -m se02 demo --scenario repair_pass
 python examples/review_checks_demo.py
 python -m se02 acm-review --source src/se02/examples/cses1643_v1.py
@@ -88,4 +87,4 @@ python scripts/build_release.py
 
 - [架构说明](Design.md) 和 [编排扩展](docs/WORKFLOW_GUIDE.md) 解释版本绑定、角色替换与本地检查。
 - [Web 接口](docs/WEB_UI.md) 和 [模型适配](docs/HTTP_PROVIDER.md) 说明配置、超时与错误。
-- [验收用例](docs/ACCEPTANCE.md) 和 [迭代记录](docs/ITERATIONS.md) 说明验证范围。
+- [验收用例](docs/ACCEPTANCE.md) 列出离线场景、预期结果和解压后的检查步骤。
