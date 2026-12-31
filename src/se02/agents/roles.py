@@ -112,6 +112,29 @@ class ReviewAgent(_RoleAgent):
         "Recheck these field rules for each item. Never change the criteria or include a digest."
     )
 
+    def _prompt(self, context: AgentInput) -> str:
+        text = super()._prompt(context)
+        if context.code is None:
+            return text
+        shape = {
+            "artifact_version": "<integer from code.version>",
+            "verdict": "<pass or fail>",
+            "issues": [{"issue_id": "<ID>", "severity": "<blocker, major or minor>",
+                        "description": "<中文问题>", "suggestion": "<中文修改建议>"}],
+            "summary": "<中文结论>",
+        }
+        if context.criteria:
+            shape["assessments"] = [
+                {"case_id": case.case_id, "status": "<met or missed>", "line": "<integer>",
+                 "reason": "<中文依据>"} for case in context.criteria.cases
+            ]
+            text += " Add issue_id only to missed entries, linking to an actual issue. Keep all case IDs exactly."
+        return (text + " Return exactly the top-level keys below. Never echo input metadata or add fields. "
+                "Replace placeholders. Copy the integer code.version and use integer line numbers. "
+                "Use [] for issues if none exist. "
+                "Otherwise include one object per actual issue.\\nOUTPUT SHAPE\\n"
+                + json.dumps(shape, ensure_ascii=False))
+
 
 class RepairAgent(_RoleAgent):
     role = "fixer"
