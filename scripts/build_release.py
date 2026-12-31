@@ -15,7 +15,7 @@ import zipfile
 
 MAX_BYTES = 200 * 1024 * 1024
 ROOT_FILES = {"README.md", "Design.md", "pyproject.toml", ".gitignore", "config.example.toml"}
-TREES = {"src", "tests", "examples", "docs", "release"}
+TREES = {"src", "tests", "examples", "docs"}
 EXTENSIONS = {".py", ".md", ".toml", ".json", ".txt"}
 BLOCKED = {"private", "runs", ".git", ".venv", "venv", "__pycache__", "node_modules", "dist", "build"}
 SECRET_NAME = re.compile(r"(?:^|[_.-])(?:secrets?|credentials?|tokens?|passwords?|api[_-]?keys?)(?:$|[_.-])", re.I)
@@ -37,6 +37,8 @@ def allowed(relative: Path) -> bool:
 
 
 def build(project_root: Path, output: Path) -> Path:
+    if output.suffix.lower() != ".zip":
+        raise ValueError("the output file must have a .zip extension")
     root = project_root.resolve(strict=True)
     files: dict[str, bytes] = {}
     # Do not follow directory links or junctions, even when their targets are internal.
@@ -93,7 +95,7 @@ def main() -> int:
     parser.add_argument("--project-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    output = args.output if args.output is not None else args.project_root / "dist" / "SE_02-source.zip"
+    output = args.output if args.output is not None else args.project_root / "dist" / "SE_Homework02-source.zip"
     try:
         result = build(args.project_root, output)
     except (OSError, ValueError, KeyError) as exc:

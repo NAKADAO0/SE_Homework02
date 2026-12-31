@@ -1,30 +1,34 @@
 """Command line delivery for the persisted three-role workflow."""
+
 import argparse
 import json
 import os
 from pathlib import Path
 import sys
 from uuid import uuid4
+
 from se02 import __version__
+from se02.application import DEMO_TASK, build_http_provider, check_input
 from se02.config import load_config
 from se02.domain import CodeArtifact, Task, ValidationError
 from se02.domain.errors import DomainError
 from se02.providers import MockProvider
 from se02.workflow import RunResult, Workflow, WorkflowConfig, check_python_syntax
 
-DEMO_TASK = 'Implement total(values) returning the sum of numbers; empty input must return 0.'
 
 class CliParser(argparse.ArgumentParser):
     def error(self, message):
         # argparse normally echoes rejected argument values, including accidental secrets.
         self.exit(2, "se02: invalid or missing command-line arguments; use --help\n")
 
-def parser():
+
+def parser() -> CliParser:
     root = CliParser(prog='se02')
     root.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     commands = root.add_subparsers(dest='command', required=True)
-    for command in ('run', 'demo'):
-        sub = commands.add_parser(command)
+    for command, help_text in (("run", "start from a task or an uploaded Python file"),
+                               ("demo", "demonstrate the fixed summation workflow")):
+        sub = commands.add_parser(command, help=help_text)
         if command == 'run':
             sub.add_argument('--task', required=True, help='UTF-8 task description file')
             sub.add_argument('--source', type=Path, help='UTF-8 Python submission to review as version 1')
@@ -38,10 +42,10 @@ def parser():
         sub.add_argument('--timeout', type=float)
         sub.add_argument('--max-retries', type=int)
         sub.add_argument('--retry-delay', type=float)
-        sub.add_argument('--max-repairs', type=int)
+        sub.add_argument('--max-repairs', type=int, help='maximum repair rounds, 0 to 2')
         sub.add_argument('--output-dir')
         sub.add_argument('--json', action='store_true')
-        sub.add_argument('--quiet', action='store_true')
+        sub.add_argument('--quiet', action='store_true', help='suppress progress on stderr')
     acm = commands.add_parser('acm-review', help='offline CSES 1643 review, repair and delivery')
     acm.add_argument('--source', required=True, help='UTF-8 CSES 1643 classroom submission')
     acm.add_argument('--output-dir', default='runs/maxsum')
@@ -49,16 +53,17 @@ def parser():
     acm.add_argument('--quiet', action='store_true', help='suppress progress on stderr')
     return root
 
-def _submission(path):
+
+def _submission(path: str | Path) -> CodeArtifact:
     try:
         source = Path(path).read_bytes().decode('utf-8')
     except (OSError, UnicodeError):
         raise ValidationError('--source must be a readable UTF-8 file') from None
     secret = os.environ.get('SE02_API_KEY')
-    if secret and secret in source:
-        raise ValidationError('source contains the configured credential')
+    check_input(source, secret, "source")
     return CodeArtifact(artifact_id='submitted-v1', version=1, source=source,
                         explanation='用户提交的初始源码。')
+
 
 def _show_result(result: RunResult, args, safe) -> int:
     """Keep JSON, exit status, and persistence diagnostics common to all commands."""
@@ -100,43 +105,46 @@ def _acm_review(args, safe):
         task, WorkflowConfig(max_repairs=1), initial_code=submitted)
     return _show_result(result, args, safe)
 
-def main(argv=None):
+
+def _run(args, safe) -> int:
+    initial_code = None
+    if args.command == 'demo':
+        description = DEMO_TASK
+    else:
+        try:
+            description = Path(args.task).read_text(encoding='utf-8-sig')
+        except (OSError, UnicodeError):
+            raise ValidationError('task must be a readable UTF-8 file') from None
+        if args.source is not None:
+            initial_code = _submission(args.source)
+    check_input(description, os.environ.get('SE02_API_KEY'), 'task')
+    task = Task(task_id='task-' + uuid4().hex, description=description)
+    names = ('provider', 'base_url', 'model', 'timeout', 'max_retries', 'retry_delay', 'max_repairs', 'output_dir')
+    config = load_config({name: getattr(args, name) for name in names}, config_path=args.config)
+    provider = build_http_provider(config) if config.provider == "http" else MockProvider(args.scenario)
+
+    def progress(event):
+        if not args.quiet:
+            print(safe(f'[{event.phase}] {event.node} {event.status} attempt={event.attempt}'), file=sys.stderr)
+
+    checks = (check_python_syntax,) if args.command == 'run' and args.check_syntax else ()
+    result = Workflow(provider, root=config.output_dir, on_event=progress, review_checks=checks).run(
+        task, WorkflowConfig(max_repairs=config.max_repairs), initial_code=initial_code)
+    return _show_result(result, args, safe)
+
+
+def main(argv=None) -> int:
     args = parser().parse_args(argv)
     secret = os.environ.get('SE02_API_KEY')
+
     def safe(value):
         rendered = str(value)
         return rendered.replace(secret, '[REDACTED]') if secret else rendered
+
     try:
         if args.command == 'acm-review':
             return _acm_review(args, safe)
-        initial_code = None
-        if args.command == 'demo':
-            description = DEMO_TASK
-        else:
-            try:
-                description = Path(args.task).read_text(encoding='utf-8')
-            except (OSError, UnicodeError):
-                raise ValidationError('task must be a readable UTF-8 file') from None
-            if args.source is not None:
-                initial_code = _submission(args.source)
-        task = Task(task_id='task-' + uuid4().hex, description=description)
-        names = ('provider', 'base_url', 'model', 'timeout', 'max_retries', 'retry_delay', 'max_repairs', 'output_dir')
-        config = load_config({name: getattr(args, name) for name in names}, config_path=args.config)
-        if config.provider == 'http':
-            if not config.base_url or not config.model or not config.api_key:
-                raise ValidationError('http requires base_url, model and SE02_API_KEY')
-            from se02.providers import HttpProvider
-            provider = HttpProvider(base_url=config.base_url, model=config.model, api_key=config.api_key, timeout=config.timeout,
-                                    max_retries=config.max_retries, retry_delay=config.retry_delay)
-        else:
-            provider = MockProvider(args.scenario)
-        def progress(event):
-            if not args.quiet:
-                print(safe(f'[{event.phase}] {event.node} {event.status} attempt={event.attempt}'), file=sys.stderr)
-        checks = (check_python_syntax,) if args.command == 'run' and args.check_syntax else ()
-        result = Workflow(provider, root=config.output_dir, on_event=progress, review_checks=checks).run(
-            task, WorkflowConfig(max_repairs=config.max_repairs), initial_code=initial_code)
-        return _show_result(result, args, safe)
+        return _run(args, safe)
     except (DomainError, OSError, ValueError) as exc:
         message = safe(exc)
         if args.json:

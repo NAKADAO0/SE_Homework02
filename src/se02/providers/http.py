@@ -2,14 +2,14 @@
 
 from http.client import HTTPException
 import json
-import math
 import socket
 import ssl
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, OpenerDirector, Request, build_opener
 
+from se02 import __version__
+from se02.config import Settings
 from se02.domain import ProviderError, ValidationError
 from .base import ProviderRequest
 from .telemetry import ProviderAttempt, emit_attempt
@@ -21,28 +21,6 @@ RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
-
-
-def _finite(value, name, minimum, maximum, *, inclusive_min=True):
-    if (type(value) not in (int, float) or not math.isfinite(value)
-            or value > maximum or value < minimum or (not inclusive_min and value == minimum)):
-        raise ValidationError(f"{name}: outside allowed numeric range")
-
-
-def _valid_url(base_url):
-    if not isinstance(base_url, str) or not base_url.strip() or any(c.isspace() or ord(c) < 32 for c in base_url):
-        raise ValidationError("base_url: expected an absolute HTTP(S) URL")
-    try:
-        parsed = urlsplit(base_url)
-        if not parsed.hostname or parsed.port == 0:
-            raise ValueError("invalid host or port")
-        if parsed.scheme != "https" and not (parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost", "::1")):
-            raise ValueError("HTTPS required except for loopback tests")
-        if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
-            raise ValueError("credentials/query/fragment not allowed")
-    except ValueError as exc:
-        raise ValidationError("base_url: use HTTPS (loopback HTTP allowed), without credentials, query or fragment") from None
-    return base_url.rstrip("/")
 
 
 def _contains_credential(value, credential):
@@ -61,16 +39,10 @@ class HttpProvider:
 
     def __init__(self, *, base_url: str, model: str, api_key: str, timeout: float = 60,
                  max_retries: int = 1, retry_delay: float = .5, reasoning_effort: str | None = None):
-        self.base_url = _valid_url(base_url)
-        if not isinstance(model, str) or not model.strip() or any(ord(c) < 32 for c in model):
-            raise ValidationError("model: expected a nonempty model ID")
-        if (not isinstance(api_key, str) or not api_key.strip()
-                or any(ord(c) < 33 or ord(c) > 126 for c in api_key)):
-            raise ValidationError("api_key: expected a nonempty ASCII credential without whitespace")
-        _finite(timeout, "timeout", 0, 600, inclusive_min=False)
-        _finite(retry_delay, "retry_delay", 0, 30)
-        if type(max_retries) is not int or not 0 <= max_retries <= 3:
-            raise ValidationError("max_retries: expected an integer in 0..3")
+        settings = Settings(base_url=base_url, model=model, api_key=api_key, timeout=timeout,
+                            max_retries=max_retries, retry_delay=retry_delay)
+        settings.require_http()
+        self.base_url = settings.base_url
         if reasoning_effort not in (None, "none", "low", "high", "max"):
             raise ValidationError("unsupported reasoning_effort")
         self.model, self._api_key = model, api_key
@@ -117,7 +89,7 @@ class HttpProvider:
     def _perform(self, payload: bytes) -> str:
         request = Request(self.base_url + "/chat/completions", data=payload, method="POST",
                           headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json",
-                                   "Accept": "application/json", "User-Agent": "SE02-Workflow/0.2"})
+                                   "Accept": "application/json", "User-Agent": f"SE02-Workflow/{__version__}"})
         try:
             with self._opener.open(request, timeout=self.timeout) as response:
                 raw = response.read(MAX_RESPONSE_BYTES + 1)

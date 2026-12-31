@@ -16,6 +16,8 @@ python -m se02.web --port 8763 --config config.example.toml
 
 历史只来自 `runs/web/ui_metadata` 登记的任务，工作流产物位于 `runs/web/artifacts`。不会扫描其他CLI运行或私密目录。进度事件先由核心工作流落盘，浏览器再轮询读取真实日志、源码、审查与差异。历史不支持恢复执行；重启前未完成的任务标记失败。损坏的元数据忽略，损坏产物显示错误并禁止下载。只有成功且产物和对应审查完整的运行可下载Python文件。
 
+从 0.5.0 起，运行结束后还会核对工作流版本记录、输入方式和允许的修复次数。较早的历史记录没有这些字段，界面仍可读取原有代码与报告。
+
 ## HTTP 接口
 
 所有错误为 `{error: message}`。写请求必须同源、`Content-Type: application/json` 和 `X-SE02-Request: 1`，正文不超过256KiB（容纳文件的JSON转义开销）；未知字段拒绝。Host 必须是当前端口的127.0.0.1或localhost，POST Origin必须与Host完全相同。任务ID仅32位小写十六进制。

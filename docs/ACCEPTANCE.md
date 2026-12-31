@@ -32,3 +32,20 @@ Mock 场景使用预置响应验证调度；人工语义验收使用真实模型
 | Agent 协作 | 30% | 结构化消息、输入输出版本关联、审查驱动修复 |
 | 可扩展性 | 20% | 统一 Agent/Provider 契约、角色注册及依赖隔离说明 |
 | 文档 | 10% | README、流程图、架构、使用方法、验收结果 |
+
+
+## 4. 版本与分发
+
+从项目根目录执行以下命令。Linux 或 macOS 请先设置 `export PYTHONPATH=src`。
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path .\src).Path
+python -m unittest discover -s tests -v
+python scripts/build_release.py
+Get-FileHash dist/SE_Homework02-source.zip -Algorithm SHA256
+Get-Content dist/SE_Homework02-source.zip.sha256
+```
+
+两条命令报告的摘要应相同，大小写可以不同。解压包中的 `MANIFEST.json` 列出每个文件的大小和摘要。测试会连续打包两次，在独立目录运行四个离线场景，核对退出码、软件版本和修复次数。
+
+[节点完成顺序](../tests/test_run_journal.py)、[不同预算的分支](../tests/test_review_plan.py)、[版本记录与旧历史兼容](../tests/test_run_metadata.py)及[解压包测试](../tests/test_distribution.py)可分别复跑。

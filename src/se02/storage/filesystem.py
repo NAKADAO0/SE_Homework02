@@ -10,6 +10,7 @@ from se02.domain import (
     CodeArtifact, ExecutionEvent, FixResult, Message, ReviewReport, RunState,
     StorageError, Task, ValidationError,
 )
+from se02.domain.plan import RunMetadata
 from se02.domain.base import identifier, relative_ref
 
 
@@ -100,6 +101,10 @@ class ArtifactStore:
     def _same_run(self, run_id: str):
         if run_id != self.run_id:
             raise ValidationError("object belongs to a different run")
+
+    def save_run_metadata(self, metadata: RunMetadata) -> str:
+        self._same_run(metadata.run_id)
+        return self._atomic_write("run.json", _json(metadata.to_dict()))
 
     def save_task(self, task: Task) -> str:
         return self._atomic_write("task.json", _json(task.to_dict()))

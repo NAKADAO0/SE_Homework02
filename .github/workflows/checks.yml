@@ -8,24 +8,31 @@ permissions:
 
 jobs:
   offline:
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
+    name: Offline tests · ${{ matrix.os }} · Python ${{ matrix.python }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: "3.11"
+          - os: windows-latest
+            python: "3.12"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
     env:
       PYTHONUTF8: "1"
       PYTHONPATH: src
+      PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      - run: python -m unittest discover -s tests -v
-      - run: python examples/review_checks_demo.py
-      - run: python -m se02 acm-review --source src/se02/examples/cses1643_v1.py
-      - name: Test the packaged command independently
-        run: |
-          python scripts/build_release.py
-          python -m zipfile -e dist/SE_02-source.zip dist/extracted
-          cd dist/extracted
-          python -m se02 demo --scenario repair_pass
+          python-version: ${{ matrix.python }}
+      - name: Run unit, integration and extracted-package tests
+        run: python -m unittest discover -s tests -v
+      - name: Run the custom review rule example
+        run: python examples/review_checks_demo.py
+      - name: Exercise the upload, repair and re-review path
+        run: python -m se02 acm-review --source src/se02/examples/cses1643_v1.py

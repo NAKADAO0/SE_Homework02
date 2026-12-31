@@ -1,26 +1,25 @@
 """Sequential orchestration with explicit persistence and bounded repair rounds."""
 
-from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from time import perf_counter
-from uuid import uuid4
 
-from se02.agents import Agent, AgentInput, CodingAgent, RepairAgent, ReviewAgent
-from se02.agents.base import validate_output
-from se02.domain import CodeArtifact, ExecutionEvent, Message, ReviewReport, RunState, Task, ValidationError
+from se02.agents import Agent, CodingAgent, RepairAgent, ReviewAgent
+from se02.domain import CodeArtifact, ExecutionEvent, Role, Task, ValidationError
+from se02.domain.plan import RunPlan
 from se02.providers import Provider
-from se02.providers.telemetry import attempt_scope
 from se02.storage import ArtifactStore
-from .checks import ReviewCheck, with_review_checks
+from .checks import ReviewCheck, check_python_syntax, with_review_checks
+from .journal import RunJournal
 from .models import RunResult, WorkflowConfig
+from .nodes import NodeRunner
 
 
 class Workflow:
     """Reusable composition root; mutable state belongs to each run, not this object."""
 
     def __init__(self, provider: Provider, *, root: str | Path = "runs",
-                 agents: Mapping[str, Agent] | None = None, on_event=None,
+                 agents: Mapping[Role, Agent] | None = None,
+                 on_event: Callable[[ExecutionEvent], None] | None = None,
                  review_checks: Sequence[ReviewCheck] = ()):
         """Local checks run on every version. A returned issue rejects it before provider review."""
         if not callable(getattr(provider, "complete", None)):
@@ -29,17 +28,26 @@ class Workflow:
             raise ValidationError("on_event must be callable")
         self.on_event = on_event
         self.root = Path(root)
-        self.agents = {"coder": CodingAgent(provider), "reviewer": ReviewAgent(provider), "fixer": RepairAgent(provider)}
+        self.agents: dict[Role, Agent] = {
+            "coder": CodingAgent(provider),
+            "reviewer": ReviewAgent(provider),
+            "fixer": RepairAgent(provider),
+        }
         if agents is not None:
             if not isinstance(agents, Mapping):
                 raise ValidationError("agents must be a role-to-agent mapping")
             for role, agent in agents.items():
-                if role not in self.agents or getattr(agent, "role", None) != role or not callable(getattr(agent, "run", None)):
+                if (role not in self.agents or getattr(agent, "role", None) != role
+                        or not callable(getattr(agent, "run", None))):
                     raise ValidationError("registered agent must implement run and match a known role")
                 self.agents[role] = agent
         self.agents["reviewer"] = with_review_checks(self.agents["reviewer"], review_checks)
+        # Expose only stable check categories, never callable reprs or local paths.
+        self._checks = tuple("python_syntax" if check is check_python_syntax else "custom"
+                             for check in review_checks)
 
-    def run(self, task: Task, config: WorkflowConfig | None = None, *, initial_code: CodeArtifact | None = None) -> RunResult:
+    def run(self, task: Task, config: WorkflowConfig | None = None, *,
+            initial_code: CodeArtifact | None = None) -> RunResult:
         if not isinstance(task, Task):
             raise ValidationError("task must be a Task")
         config = WorkflowConfig() if config is None else config
@@ -47,184 +55,23 @@ class Workflow:
             raise ValidationError("config must be WorkflowConfig")
         if initial_code is not None and (not isinstance(initial_code, CodeArtifact) or initial_code.version != 1):
             raise ValidationError("initial_code must be a version 1 CodeArtifact")
-        # Creation errors propagate: no run exists in which to record a failure.
-        store = ArtifactStore.create(self.root)
-        return _Execution(store, dict(self.agents), config, task, self.on_event).run(initial_code)
-
-
-class _Execution:
-    def __init__(self, store: ArtifactStore, agents: Mapping[str, Agent],
-                 config: WorkflowConfig, task: Task, on_event=None):
-        self.on_event = on_event
-        self.store, self.agents, self.config = store, agents, config
-        self.task = task
-        self.task_ref = None
-        self.state = RunState(run_id=store.run_id)
-        self.artifacts = []
-        self.messages = []
-        self.final_code_ref = None
-        self.final_review_ref = None
-        self.node = "setup"
-        self.node_started = perf_counter()
-
-    def _save_state(self, candidate: RunState):
-        candidate = replace(candidate, artifact_refs=tuple(self.artifacts), message_refs=tuple(self.messages))
-        self.store.save_state(candidate)
-        # Keep the last known persisted state if the write raises.
-        self.state = candidate
-
-    def _message(self, sender: str, receiver: str, kind: str, ref: str):
-        message = Message(message_id=uuid4().hex, run_id=self.store.run_id, sender=sender,
-                          receiver=receiver, kind=kind, payload_ref=ref)
-        self.messages.append(self.store.append_message(message))
-
-    def _append_event(self, event):
-        self.store.append_event(event)
-        if self.on_event is not None:
-            self.on_event(event)
-
-    def _provider_event(self, event):
-        self._append_event(ExecutionEvent(run_id=self.store.run_id, node=self.node,
-            status=event.status, phase="provider", attempt=event.attempt,
-            elapsed_ms=event.elapsed_ms, detail=event.detail))
-
-    def _event(self, status: str, *, version=None, detail=None):
-        self._append_event(ExecutionEvent(
-            run_id=self.store.run_id, node=self.node, status=status,
-            artifact_version=version, elapsed_ms=(perf_counter() - self.node_started) * 1000,
-            detail=detail,
-        ))
-
-    def _node(self, node, role, context, save, *, repair_count=None):
-        self.node, self.node_started = node, perf_counter()
-        candidate = replace(self.state, current_node=node)
-        if repair_count is not None:
-            candidate = replace(candidate, repair_count=repair_count)
-        self._save_state(candidate)
-        self._event("running", version=context.code.version if context.code is not None else None)
-        with attempt_scope(self._provider_event):
-            output = self.agents[role].run(context)
-        validate_output(role, output, context)
-        ref, version = save(output)
-        detail = None
-        if role == "reviewer":
-            verdict_text = "审查通过" if output.verdict == "pass" else f"审查未通过（发现 {len(output.issues)} 项问题）"
-            detail = f"本次审查结论【{verdict_text}】：{output.summary}"
-        elif role == "fixer":
-            detail = f"已完成代码修复（生成版本 v{version}）：{output.code_artifact.explanation}"
-        elif role == "coder":
-            detail = f"已生成初始代码（版本 v{version}）：{output.explanation}"
-        self._event("completed", version=version, detail=detail)
-        self._save_state(self.state)
-        return output, ref
-
-    def _save_code(self, artifact):
-        ref = self.store.save_code(artifact)
-        self.artifacts.extend((ref, f"code/v{artifact.version}.json"))
-        self.final_code_ref = ref
-        return ref, artifact.version
-
-    def _save_review(self, report, artifact, index):
-        ref = self.store.save_review(report, artifact, review_index=index)
-        self.artifacts.append(ref)
-        self.final_review_ref = ref
-        return ref, artifact.version
-
-    def _save_fix(self, fixed, previous, report):
-        ref = self.store.save_fix(fixed, previous, report)
-        version = fixed.code_artifact.version
-        self.artifacts.extend((f"code/v{version}.py", f"code/v{version}.json", ref))
-        self.final_code_ref = f"code/v{version}.py"
-        self.final_review_ref = None  # A report for the old version is not the new version's review.
-        return ref, version
-
-    def _result(self, *, persistence_errors=()):
-        return RunResult(state=self.state, run_dir=str(self.store.run_dir),
-                         final_code_ref=self.final_code_ref, final_review_ref=self.final_review_ref,
-                         persistence_errors=tuple(persistence_errors))
-
-    def _finish(self, status):
-        self._save_state(self.state.transition(status, current_node=self.node))
-        return self._result()
-
-    def _failed(self, exc: Exception):
-        error = f"{type(exc).__name__}: {exc}"
-        persistence_errors = []
+        plan = RunPlan(entry="upload" if initial_code is not None else "task",
+                       max_repairs=config.max_repairs, review_checks=self._checks)
+        # Creation errors propagate. No run exists yet to receive a failed snapshot.
+        journal = RunJournal(ArtifactStore.create(self.root), self.on_event)
+        runner = NodeRunner(task, dict(self.agents), journal)
         try:
-            self._event("failed", detail=error)
-        except Exception as log_error:
-            persistence_errors.append(f"failed event: {type(log_error).__name__}: {log_error}")
-        failed = self.state.transition("failed", current_node=self.node, error=error)
-        failed = replace(failed, artifact_refs=tuple(self.artifacts), message_refs=tuple(self.messages))
-        try:
-            self.store.save_state(failed)
-        except Exception as state_error:
-            persistence_errors.append(f"failed snapshot: {type(state_error).__name__}: {state_error}")
-        self.state = failed  # Return the failure even if disk persistence was impossible.
-        return self._result(persistence_errors=persistence_errors)
-
-    def _prepare(self, initial_code: CodeArtifact | None) -> tuple[CodeArtifact, str]:
-        """Persist v1 and identify its sender for subsequent messages."""
-        self.task_ref = self.store.save_task(self.task)
-        self.artifacts.append(self.task_ref)
-        self._save_state(self.state)
-        self.node = "upload" if initial_code is not None else "coder"
-        self._save_state(self.state.transition("running", current_node=self.node))
-        if initial_code is None:
-            self._message("user", "coder", "task", self.task_ref)
-            code, _ = self._node("coder", "coder", AgentInput(task=self.task), self._save_code)
-            return code, "coder"
-
-        self._event("running", version=1)
-        self._save_code(initial_code)
-        self._event("completed", version=1, detail="已保存上传的源码为初始版本（v1）")
-        self._save_state(self.state)
-        return initial_code, "user"
-
-    def _send_context(self, receiver: str, code_sender: str):
-        self._message("workflow", receiver, "task", self.task_ref)
-        self._message(code_sender, receiver, "code", self.final_code_ref)
-
-    def _review(self, code: CodeArtifact, sender: str, index: int) -> ReviewReport:
-        self.node = f"review_{index}"
-        self._send_context("reviewer", sender)
-        report, report_ref = self._node(
-            self.node, "reviewer", AgentInput(task=self.task, code=code),
-            lambda output: self._save_review(output, code, index),
-        )
-        self._message("reviewer", "workflow", "review", report_ref)
-        return report
-
-    def _repair(self, code: CodeArtifact, sender: str, report: ReviewReport, number: int) -> CodeArtifact:
-        self.node = f"repair_{number}"
-        self._send_context("fixer", sender)
-        self._message("reviewer", "fixer", "review", self.final_review_ref)
-        fixed, fix_ref = self._node(
-            self.node, "fixer", AgentInput(task=self.task, code=code, review=report),
-            lambda output: self._save_fix(output, code, report), repair_count=number,
-        )
-        self._message("fixer", "workflow", "fix", fix_ref)
-        return fixed.code_artifact
-
-    def _accept(self, code: CodeArtifact, index: int) -> RunResult:
-        if index < self.config.max_repairs:
-            self._append_event(ExecutionEvent(
-                run_id=self.store.run_id, node=f"repair_{index + 1}", status="skipped",
-                artifact_version=code.version, detail="本次审查已通过，无需继续修复",
-            ))
-        return self._finish("succeeded")
-
-    def run(self, initial_code: CodeArtifact | None = None) -> RunResult:
-        try:
-            code, sender = self._prepare(initial_code)
-            for index in range(self.config.max_repairs + 1):
-                report = self._review(code, sender, index)
-                if report.verdict == "pass":
-                    return self._accept(code, index)
-                if index == self.config.max_repairs:
-                    return self._finish("needs_attention")
-                code = self._repair(code, sender, report, index + 1)
-                sender = "fixer"
+            journal.prepare(task, plan)
+            code = runner.initial(initial_code)
+            for step in plan.rounds():
+                report = runner.review(step, code)
+                action = step.decide(report)
+                if action == "repair":
+                    code = runner.repair(step, code, report)
+                    continue
+                if action == "succeeded" and step.repair_node:
+                    journal.skip(step.repair_node, code.version, "本次审查已通过，无需继续修复")
+                return journal.finish(action)
+            raise ValidationError("review plan ended without a terminal decision")
         except Exception as exc:
-            # Record unexpected adapter/agent bugs as well; process interrupts still propagate.
-            return self._failed(exc)
+            return journal.fail(exc)
