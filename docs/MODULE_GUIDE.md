@@ -4,15 +4,16 @@
 
 | 路径 | 应当核对的内容 |
 | --- | --- |
-| run.json | 本次运行 ID、工作流版本、任务或上传入口、修复上限和本地检查类别 |
-| task.json | 任务 ID、题面和语言 |
+| run.json | 本次运行 ID、工作流版本、任务或上传入口、修复上限、本地检查类别和可选编排图 |
+| task.json | 任务 ID、初始题面和语言 |
+| task_update.json | 仅在有初稿后补充要求时出现，保留原任务 ID，供分析、审查和修复读取 |
 | criteria.json | 仅在开启需求分析并成功生成后出现，包括目标函数和固定用例 |
 | state.json | 当前状态、节点、已开始的修复次数、产物及消息引用 |
 | code/vN.py 与 code/vN.json | UTF-8 原文、版本、父版本、生成说明 |
 | reviews/review_I.json | 审查结论、问题列表及可选的用例依据，所指代码版本为 I+1 |
 | fixes/fix_vN.json | 修复后的代码及按问题 ID 索引的修改说明 |
 | messages.jsonl 与 messages/ | 顺序日志与单条消息，二者通过 message_id 关联 |
-| events.jsonl | 节点状态与单次模型请求。phase 区分 node 和 provider |
+| events.jsonl | `phase` 区分节点状态 `node`、单次请求 `provider` 和图的分流决策 `route` |
 
 `run.json` 不含题面、源码、服务地址、密钥或自定义函数名称。如果旧运行目录缺少该文件，就无法从实际修复次数推断用户原先设置的上限。
 

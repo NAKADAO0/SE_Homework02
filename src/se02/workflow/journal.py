@@ -6,6 +6,7 @@ from time import perf_counter
 from uuid import uuid4
 
 from se02 import __version__
+from se02.domain.graph import MESSAGES, Route
 from se02.domain.plan import RunMetadata, RunPlan
 from se02.domain import (AcceptancePlan, CodeArtifact, ExecutionEvent, FixResult, Message, ReviewReport,
                          RunState, Task, ValidationError)
@@ -26,6 +27,7 @@ class RunJournal:
         self._artifacts: list[str] = []
         self._messages: list[str] = []
         self.task_ref: str | None = None
+        self.updated_ref: str | None = None
         self.criteria_ref: str | None = None
         self.code_ref: str | None = None
         self.review_ref: str | None = None
@@ -39,12 +41,15 @@ class RunJournal:
         self.state = candidate
 
     def prepare(self, task: Task, plan: RunPlan, *, resumed_from: str | None = None,
-                reused_nodes: tuple[str, ...] = ()) -> None:
+                reused_nodes: tuple[str, ...] = (), updated_task: Task | None = None) -> None:
         self.task_ref = self.store.save_task(task)
         self._artifacts.append(self.task_ref)
         metadata = RunMetadata(run_id=self.store.run_id, workflow_version=__version__, plan=plan,
                                resumed_from=resumed_from, reused_nodes=reused_nodes)
         self._artifacts.append(self.store.save_run_metadata(metadata))
+        if updated_task:
+            self.updated_ref = self.store.save_task_update(updated_task)
+            self._artifacts.append(self.updated_ref)
         self._save(self.state)
 
     def select(self, node: str) -> None:
@@ -74,7 +79,7 @@ class RunJournal:
     def attempt(self, event: ProviderAttempt) -> None:
         self._emit(ExecutionEvent(
             run_id=self.store.run_id, node=self.node, status=event.status, phase="provider",
-            attempt=event.attempt, elapsed_ms=event.elapsed_ms, detail=event.detail,
+            attempt=event.attempt, elapsed_ms=event.elapsed_ms, detail=event.detail, usage=event.usage,
         ))
 
     def start(self, version: int | None = None, *, repair_count: int | None = None) -> None:
@@ -112,6 +117,11 @@ class RunJournal:
     def complete(self, version: int | None, detail: str) -> None:
         self._save(self.state)
         self._node_event("completed", version, detail)
+
+    def route(self, version: int, decision: Route) -> None:
+        self._emit(ExecutionEvent(run_id=self.store.run_id, node=self.node, phase="route",
+                                  status="completed", artifact_version=version, decision=decision,
+                                  detail=MESSAGES[decision.reason]))
 
     def skip(self, node: str, version: int, reason: str) -> None:
         self._emit(ExecutionEvent(run_id=self.store.run_id, node=node, status="skipped",

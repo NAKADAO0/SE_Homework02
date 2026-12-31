@@ -26,6 +26,8 @@ def load_recovery(directory: str | Path, *, credential: str | None,
     if expected_task is not None and record.task != expected_task:
         raise ValidationError("checkpoint belongs to a different task")
     _check_data(record.task.to_dict(), credential)
+    if record.updated_task:
+        _check_data(record.updated_task.to_dict(), credential)
     available = {}
     if record.criteria:
         available["analyst"] = record.criteria

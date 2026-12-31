@@ -17,4 +17,6 @@ CLI、Web 和[验收脚本](../examples/live_acceptance.py) 共用 HTTP 适配�
 
 连接中断、超时以及 HTTP 408、429、500、502、503、504 可以按预算重试。鉴权失败、证书错误、重定向、错误格式和超过 2 MiB 的响应不继续重试。拒绝不完整的回复、工具调用、空内容和含有当前密钥的返回结果。每次传输尝试在 `events.jsonl` 中单独记录，标记为 `phase=provider`。
 
+若服务返回有效的模型名称及 `prompt_tokens`、`completion_tokens`，事件会保存这三项用量字段。`inspect` 只汇总实际记录到的条目。没有用量的请求仍可能计费，最终费用请以服务商账单为准。
+
 测试中的 HTTP 服务只监听回环地址。可在项目根目录运行 `python -m unittest discover -s tests -p "test_http*.py" -v`。这些测试覆盖传输协议与失败处理，外部服务的可用性和回答质量需另行验证。

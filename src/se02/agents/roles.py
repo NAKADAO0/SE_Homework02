@@ -26,14 +26,15 @@ class _RoleAgent:
     def __init__(self, provider: Provider):
         self.provider = provider
 
+    def _prompt(self, context: AgentInput) -> str:
+        return self.system_prompt + (self.criteria_prompt if context.criteria else "")
+
     def run(self, agent_input: AgentInput):
         if not isinstance(agent_input, AgentInput):
             raise ValidationError("expected AgentInput")
         request = ProviderRequest(role=self.role, task=agent_input.task, code=agent_input.code,
                                   review=agent_input.review, criteria=agent_input.criteria,
-                                  system_prompt=self.system_prompt + (
-                                      self.criteria_prompt if agent_input.criteria else ""
-                                  ))
+                                  system_prompt=self._prompt(agent_input))
         response = self.provider.complete(request)
         if not isinstance(response, str):
             raise ValidationError(f"{self.role}: provider response must be JSON text")
@@ -117,3 +118,21 @@ class RepairAgent(_RoleAgent):
         " For every missed or blocked acceptance case use the linked issue to guide your fix. "
         "Preserve the expected behavior of previously met examples. Do not edit the criteria or the review."
     )
+
+    def _prompt(self, context: AgentInput) -> str:
+        text = super()._prompt(context)
+        if context.code is None or context.review is None:
+            return text  # ProviderRequest reports the missing input before dispatch.
+        version = context.code.version
+        shape = {
+            "code_artifact": {
+                "artifact_id": f"repair-v{version + 1}", "version": version + 1,
+                "language": "python", "parent_version": version,
+                "source": "<complete Python file>", "explanation": "<中文修复说明>",
+            },
+            "changes": {item.issue_id: "<对应修改说明>" for item in context.review.issues},
+        }
+        return (text + " Exactly two top-level keys: code_artifact and changes. "
+                "Replace only the placeholder strings inside the following JSON. "
+                "Keep every field name, number and issue ID. Do not copy any input metadata.\n"
+                "OUTPUT SHAPE\n" + json.dumps(shape, ensure_ascii=False))

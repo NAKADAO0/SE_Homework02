@@ -5,6 +5,7 @@ from difflib import unified_diff
 from se02.domain import ValidationError
 from se02.inspection import inspect_run
 from se02.inspection.summary import summarize
+from .designer import job_plan
 
 
 def public_event(event):
@@ -39,10 +40,12 @@ def completed_view(folder, job):
         raise ValidationError("UI job does not match stored task")
     uploaded = "uploaded_source" in job
     if record.metadata:
-        plan = record.metadata.plan
-        if (plan.max_repairs != job["max_repairs"] or (plan.entry == "upload") != uploaded
-                or plan.with_analyst != job.get("with_analyst", False)):
+        plan = job_plan(job)
+        update = task.amended(job["change_request"]) if plan.amended and task else None
+        if plan != record.metadata.plan or record.updated_task != update:
             raise ValidationError("Stored plan does not match job")
+    elif "graph" in job:
+        raise ValidationError("Designed job has no execution plan")
     if record.versions:
         first = next(event.node for event in record.events if event.node != "analyst")
         if (first == "upload") != uploaded:

@@ -14,6 +14,7 @@ from se02.application import DEMO_TASK, build_http_provider, check_input
 from se02.comparison import LIMITS, comparison_report, run_parallel
 from se02.config import Settings
 from se02.domain import CodeArtifact, ExecutionEvent, Task, ValidationError
+from .designer import DecisionInbox, compile_preview, job_plan, normalize_graph
 from .projection import completed_view, public_event
 from se02.providers import MockProvider
 from se02.providers.mock import SCENARIOS
@@ -64,6 +65,7 @@ class JobManager:
                           if provider_factory is None and self.settings.has_http_settings else None)
         self._lock = RLock()
         self._jobs = {}
+        self.decisions = DecisionInbox()
         self._active = self._closed = False
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='se02-web')
         self._directory('ui_metadata').mkdir(parents=True, exist_ok=True)
@@ -115,7 +117,7 @@ class JobManager:
                 required = {'id','title','task','mode','scenario','status','created_at','repair_count','current_node','core_run_id','error','result','max_repairs'}
                 if not isinstance(job, dict) or type(job.get("with_analyst", False)) is not bool:
                     continue
-                names = set(job) - {"with_analyst", "recovery", "comparison"}
+                names = set(job) - {"with_analyst", "recovery", "comparison", "graph", "change_request"}
                 if "comparison" in job and (
                     not isinstance(job["comparison"], str) or not ID.fullmatch(job["comparison"])
                     or job.get("mode") != "mock" or job.get("task") != DEMO_TASK or "with_analyst" not in job
@@ -141,13 +143,14 @@ class JobManager:
                 if 'uploaded_source' in job and (not isinstance(job['uploaded_source'],str)
                         or not isinstance(job['filename'],str) or len(job['uploaded_source'].encode('utf-8'))>32768):
                     continue
+                job_plan(job, self._secret)
                 # Stored references are never accepted as paths; derived artifacts use fixed names.
                 job['result'] = None
                 if job['status'] in ('running','pending'):
                     job.update(status='failed', error=INTERRUPTED)
                 self._jobs[job['id']] = self.safe(job)
                 self._save(job)
-            except (OSError, ValueError, TypeError, ValidationError, ApiError):
+            except (OSError, ValueError, TypeError, RecursionError, ValidationError, ApiError):
                 continue
 
     def runs(self):
@@ -157,6 +160,8 @@ class JobManager:
                 row = {key: job[key] for key in ("id", "title", "status", "mode", "scenario",
                                                 "created_at", "repair_count", "max_repairs")}
                 row["filename"] = job.get("filename")
+                if "graph" in job:
+                    row["designed"] = True
                 if "comparison" in job:
                     row["comparison"] = job["comparison"]
                 rows.append(row)
@@ -172,10 +177,9 @@ class JobManager:
             original_task = Task(task_id=task_id, description=job["task"])
             folder = self._artifact(job, "state.json").parent
             record, _ = load_recovery(folder, credential=self._secret, expected_task=original_task)
-            plan = record.metadata.plan
-            if (plan.max_repairs != job["max_repairs"] or plan.review_checks
-                    or plan.with_analyst != job.get("with_analyst", False)
-                    or (plan.entry == "upload") != ("uploaded_source" in job)
+            plan = job_plan(job, self._secret)
+            update = original_task.amended(job["change_request"]) if plan.amended else None
+            if (plan != record.metadata.plan or record.updated_task != update
                     or (plan.entry == "upload" and record.versions[0].source != job["uploaded_source"])):
                 raise ValidationError("checkpoint differs from this job")
             if job["error"] != INTERRUPTED and record.state.status != job["status"]:
@@ -197,14 +201,34 @@ class JobManager:
         previous["recovery"] = origin
         return self._enqueue(previous)
 
+    @staticmethod
+    def preview(body):
+        try:
+            return compile_preview(body)
+        except (ValidationError, TypeError, RecursionError) as error:
+            message = str(error) if isinstance(error, ValidationError) else "无效的流程图。"
+            raise ApiError(400, message) from None
+
     def submit(self, body):
+        if isinstance(body, dict) and set(body) == {"decide", "ticket", "choice"}:
+            try:
+                self.decisions.answer(body["decide"], body["ticket"], body["choice"])
+                return {"id": body["decide"]}
+            except ValidationError as error:
+                raise ApiError(400, str(error)) from None
         if isinstance(body, dict) and "compare" in body:
             return self._compare(body)
         if isinstance(body, dict) and set(body) == {"resume"}:
             return self._retry(body["resume"])
-        allowed = {"task", "mode", "scenario", "max_repairs", "filename", "source", "with_analyst"}
+        allowed = {"task", "mode", "scenario", "max_repairs", "filename", "source", "with_analyst",
+                   "graph", "change_request"}
         if not isinstance(body, dict) or set(body) - allowed:
             raise ApiError(400,'Unknown request fields or invalid JSON object')
+        if "graph" in body:
+            try:
+                body = normalize_graph(body)
+            except ValidationError as error:
+                raise ApiError(400, str(error)) from None
         with_analyst = body.get("with_analyst", False)
         if type(with_analyst) is not bool:
             raise ApiError(400, "with_analyst must be a boolean")
@@ -251,6 +275,13 @@ class JobManager:
             job["with_analyst"] = True
         if uploaded:
             job.update(title=filename, filename=filename, uploaded_source=source)
+        for key in ("graph", "change_request"):
+            if key in body:
+                job[key] = body[key]
+        try:
+            job_plan(job, self._secret)
+        except ValidationError as error:
+            raise ApiError(400, str(error)) from None
         return self._enqueue(job)
 
     def _compare(self, body):
@@ -336,12 +367,16 @@ class JobManager:
                     if event.node.startswith('repair_') and event.status != 'skipped':
                         job['repair_count'] = max(job['repair_count'],int(event.node.split('_')[1]))
                     self._save(job)
-            workflow = Workflow(provider, root=self._directory("artifacts", identifier), on_event=event_callback)
+            plan = job_plan(job, self._secret)
+            workflow = Workflow(provider, root=self._directory("artifacts", identifier), on_event=event_callback,
+                                decide=lambda report, code: self.decisions.wait(identifier, report, code))
             if "recovery" in job:
                 origin = job["recovery"]
                 folder = self._directory("artifacts", origin["job"], origin["run"])
                 task = Task(task_id=origin["task"], description=job["task"])
-                result = workflow.resume(folder, credential=self._secret, expected_task=task)
+                update = task.amended(job["change_request"]) if plan.amended else None
+                result = workflow.resume(folder, credential=self._secret, expected_task=task,
+                                         expected_plan=plan, expected_update=update)
             else:
                 code = None
                 if "uploaded_source" in job:
@@ -349,8 +384,8 @@ class JobManager:
                                         source=job["uploaded_source"], explanation="Original uploaded Python source")
                 result = workflow.run(
                     Task(task_id=job.get("comparison", identifier), description=job["task"]),
-                    WorkflowConfig(max_repairs=job["max_repairs"], with_analyst=job.get("with_analyst", False)),
-                    initial_code=code,
+                    WorkflowConfig(max_repairs=plan.max_repairs, with_analyst=plan.with_analyst, graph=plan.graph),
+                    initial_code=code, change_request=job.get("change_request"),
                 )
             with self._lock:
                 job.update(core_run_id=result.state.run_id, status=result.state.status,repair_count=result.state.repair_count,
@@ -406,6 +441,13 @@ class JobManager:
                         messages=[], fixes=[], diff="")
         if "comparison" in job:
             snapshot["comparison"] = job["comparison"]
+        for key in ("graph", "change_request"):
+            if key in job:
+                snapshot[key] = job[key]
+        if job["status"] == "running":
+            pending = self.decisions.view(identifier)
+            if pending:
+                snapshot["pending_decision"] = pending
         snapshot["can_resume"] = False
         if job["status"] == "failed":
             try:
@@ -439,4 +481,5 @@ class JobManager:
     def close(self):
         with self._lock:
             self._closed = True
+        self.decisions.close()
         self._executor.shutdown(wait=True, cancel_futures=False)

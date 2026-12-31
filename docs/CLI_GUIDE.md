@@ -20,9 +20,17 @@ python -m se02 acm-review --source src/se02/examples/cses1643_v1.py
 | 0 | 对应版本审查通过 |
 | 1 | 调用、执行或存储失败 |
 | 2 | 参数、输入或配置错误 |
-| 3 | 修复预算耗尽，需人工处理 |
+| 3 | 预算耗尽、规则未命中或确认未获批准，需人工处理 |
 
 `--json` 将结果输出到标准输出。进度使用标准错误流，添加 `--quiet` 可隐藏进度。用 `run_dir` 与 `final_code_ref` 拼接最终源码路径，并查看 `final_review_ref` 的版本和结论。
+
+## 复用工作台导出的图
+
+```sh
+python -m se02 demo --scenario repair_pass --graph examples/flows/change.json
+```
+
+`demo` 与 `run` 接受 `--graph`，图中的修复额度及角色顺序生效。请勿同时指定冲突的 `--max-repairs` 或 `--with-analyst`。上传流程需要配套的 `--source`，编写初稿的流程不接受上传。命令行遇到每轮人工确认直接转人工。`run --change` 指定补充要求文件，限先编码再分析的计划。完整的在线命令与对照测试见[编排指南](DESIGNER.md)。
 
 ## 并行比较离线结果
 
@@ -44,7 +52,7 @@ python -m se02 inspect $run.run_dir
 python -m se02 inspect $run.run_dir --json
 ```
 
-`inspect` 读取保存的目录，不加载模型设置，不调用角色，不执行已保存的源码。目录名应保留原始运行 ID。摘要列出每版源码的 SHA-256、对应审查结论、问题 ID、修复针对的问题、节点耗时、消息数与服务请求尝试次数。摘要省略题面、源码正文和原始错误文本。
+`inspect` 读取保存的目录，不加载模型设置，不调用角色，不执行已保存的源码。目录名应保留原始运行 ID。摘要列出每版源码的 SHA-256、对应审查结论、问题 ID、修复针对的问题、节点耗时、消息数与服务请求尝试次数。自定义流程提供 `decisions`。服务返回有效用量时，`usage` 汇总已报告的请求次数和输入输出 token 数。摘要省略题面、源码正文和原始错误文本。
 
 上例应有 11 条消息。v1 被退回，v2 针对 `EMPTY_SUM` 修改并通过复审。`addressed_ids` 只说明修复针对的问题，是否通过要看新一版的 `verdict`。
 

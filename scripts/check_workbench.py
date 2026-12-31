@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from pathlib import Path
+import re
 import tempfile
 import threading
 
@@ -191,6 +192,163 @@ def check_comparisons(page):
     expect(compare).to_be_hidden()
 
 
+def drag_to(page, selector, target):
+    box = page.locator(selector).bounding_box()
+    if isinstance(target, tuple):
+        view = page.locator("#flow-map").bounding_box()
+        x = view["x"] + target[0] * view["width"] / 1220
+        y = view["y"] + target[1] * view["height"] / 610
+    else:
+        to = page.locator(target).bounding_box()
+        x, y = to["x"] + to["width"]/2, to["y"] + to["height"]/2
+    page.mouse.move(box["x"] + box["width"]/2, box["y"] + box["height"]/2)
+    page.mouse.down()
+    page.mouse.move(x, y, steps=8)
+    page.mouse.up()
+
+
+def check_blank_canvas(page):
+    page.set_viewport_size({"width": 1440, "height": 940})
+    page.locator("#use-demo").click()
+    page.locator("#scenario").select_option("repair_pass")
+    page.locator("#open-designer").click()
+    page.locator("#preset").select_option("blank")
+    nodes = page.locator("[data-node]")
+    expect(nodes).to_have_count(3)
+    steps = [("coder", (530, 139)), ("reviewer", (747, 139)), ("analyst", (315, 139)),
+             ("router", (747, 390)), ("fixer", (421, 390))]
+    for i, (node, position) in enumerate(steps, 4):
+        drag_to(page, f'[data-add="{node}"]', position)
+        expect(nodes).to_have_count(i)
+    apply = page.locator("#apply-flow")
+    expect(apply).to_be_enabled()
+    expect(page.locator("#flow-verdict")).to_contain_text("需求分析 → 编码")
+    page.locator('[data-edge="coder.next"] .hit').click(force=True)
+    page.locator("#delete-link").click()
+    expect(apply).to_be_disabled()
+    drag_to(page, '[data-out="coder.next"]', '[data-in="reviewer"]')
+    expect(apply).to_be_enabled()
+    drag_to(page, '[data-node="analyst"]', '[data-node="coder"]')
+    expect(page.locator("#flow-verdict")).to_contain_text("编码 → 需求分析")
+    page.locator("#flow-rule").select_option("blocker")
+    expect(apply).to_be_enabled()
+    page.locator("#store-flow").click()
+    page.locator("#preset").select_option("blank")
+    expect(nodes).to_have_count(3)
+    page.locator("#restore-flow").click()
+    expect(nodes).to_have_count(8)
+    expect(page.locator("#flow-rule")).to_have_value("blocker")
+    page.locator("#flow-file").set_input_files(
+        dict(name="bad.json", mimeType="application/json", buffer=b'{"version":1,"version":1}')
+    )
+    expect(page.locator("#designer-toast")).to_contain_text("导入失败")
+    expect(apply).to_be_enabled()
+    apply.click()
+    page.locator("#send-task").click()
+    expect(page.locator("#status")).to_have_text("待人工处理")
+    expect(page.locator("#route-log")).to_contain_text("未达到")
+    expect(page.locator("#steps li").first).to_contain_text("编码")
+    expect(page.locator("#download")).to_be_disabled()
+
+
+def check_designer(page, *, upload):
+    page.set_viewport_size({"width": 1440, "height": 940})
+    page.locator("#use-demo").click()
+    page.locator("#scenario").select_option("repair_pass")
+    page.locator("#open-designer").click()
+    dialog = page.locator("#designer")
+    expect(dialog).to_be_visible(timeout=3000)
+    apply = page.locator("#apply-flow")
+    expect(apply).to_be_enabled()
+    # Hold the reply while the old drawing is still on screen, even for an identical template.
+    held = []
+    page.route("**/api/plan", lambda route: held.append(route), times=1)
+    with page.expect_request("**/api/plan"):
+        page.locator("#preset").select_option("before")
+    try:
+        for action in (apply, page.locator("#export-flow"), page.locator("#store-flow")):
+            expect(action).to_be_disabled()
+    finally:
+        held[0].continue_()
+    expect(apply).to_be_enabled()
+    expect(page.locator("#flow-verdict")).to_contain_text("需求分析 → 编码")
+    node = page.locator('[data-node="analyst"]')
+    original = node.get_attribute("transform")
+    box = node.locator(".node-box").bounding_box()
+    assert box, "The validated drawing must have a visible analyst node"
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 12, y + 75, steps=8)
+    page.mouse.up()
+    assert node.get_attribute("transform") != original
+    page.locator("#undo-flow").click()
+    expect(node).to_have_attribute("transform", original)
+    # A disconnected edge is visible and prevents applying or exporting the drawing.
+    page.locator('[data-edge="analyst.next"] .hit').click(force=True)
+    page.locator("#delete-link").click()
+    expect(apply).to_be_disabled()
+    expect(page.locator("#export-flow")).to_be_disabled()
+    page.locator('[data-out="analyst.next"]').click()
+    page.locator('[data-in="coder"]').click()
+    expect(apply).to_be_enabled()
+    page.locator("#swap-order").click()
+    expect(page.locator("#flow-verdict")).to_contain_text("编码 → 需求分析")
+    page.locator("#flow-rule").select_option("ask")
+    expect(apply).to_be_enabled()
+    with page.expect_download() as grab:
+        page.locator("#export-flow").click()
+    exported = Path(grab.value.path()).read_bytes()
+    assert b'"ask"' in exported and b'"task"' not in exported
+    page.locator("#preset").select_option("review")
+    expect(page.locator('[data-node="fixer"]')).to_have_count(0)
+    page.locator("#flow-file").set_input_files(
+        dict(name="flow.json", mimeType="application/json", buffer=exported)
+    )
+    expect(page.locator("#flow-rule")).to_have_value("ask")
+    apply.click()
+    expect(dialog).to_be_hidden()
+    expect(page.locator("#plan-info")).to_contain_text("人工确认")
+    expect(page.locator("#steps li").first).to_contain_text("编码")
+    page.locator("#send-task").click()
+    expect(page.locator("#gate")).to_be_visible(timeout=6000)
+    expect(page.locator("#gate")).to_contain_text("EMPTY_SUM")
+    expect(page.locator("#download")).to_be_disabled()
+    page.reload()
+    expect(page.locator("#gate")).to_be_visible()
+    page.locator("#approve-repair").click()
+    expect(page.locator("#status")).to_have_text("审查通过")
+    expect(page.locator("#route-log")).to_contain_text("已确认")
+    expect(page.locator("#download")).to_be_enabled()
+    page.locator("#view-flow").click()
+    expect(page.locator('[data-edge="router.repair"]')).to_have_class(re.compile(".*taken.*"))
+    expect(page.locator("#apply-flow")).to_be_hidden()
+    page.locator("#close-designer").click()
+    if upload:
+        page.locator("#use-task").click()
+        page.locator("#online-task").fill("实现 total(values)。")
+        page.locator("#open-designer").click()
+        page.locator("#preset").select_option("after")
+        expect(apply).to_be_enabled()
+        apply.click()
+        page.locator("#change-request").fill("空列表返回 0。")
+        page.locator("#send-task").click()
+        expect(page.locator("#status")).to_have_text("审查通过")
+        expect(page.locator("#steps li")).to_have_count(5)
+        expect(page.locator("#change-request")).to_have_value("空列表返回 0。")
+        expect(page.locator("#message-count")).to_have_text("15")
+    else:
+        page.locator("#use-task").click()
+        page.locator("#online-task").fill("实现 total(values)。")
+        expect(page.locator("#send-task")).to_be_disabled()
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.locator("#open-designer").click()
+    expect(dialog).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert dialog.evaluate("d => d.scrollWidth <= d.clientWidth + 1")
+    page.locator("#close-designer").click()
+
+
 def run(browser, upload):
     errors = []
     with tempfile.TemporaryDirectory() as work, local_server(work, upload=upload) as url:
@@ -210,6 +368,9 @@ def run(browser, upload):
             if not upload:
                 check_recovery(page)
                 check_comparisons(page)
+            check_designer(page, upload=upload)
+            if not upload:
+                check_blank_canvas(page)
             assert not errors, errors
         finally:
             page.close()

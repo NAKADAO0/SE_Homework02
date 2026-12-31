@@ -5,6 +5,7 @@ from typing import Literal
 
 from .base import Contract, identifier
 from .errors import ValidationError
+from .graph import FlowGraph
 from .models import ReviewReport
 
 Decision = Literal["repair", "succeeded", "needs_attention"]
@@ -42,6 +43,22 @@ class RunPlan(Contract):
     review_checks: tuple[Literal["python_syntax", "custom"], ...] = ()
     schema_version: Literal[1] = 1
     with_analyst: bool = field(default=False, metadata={"omit_default": True})
+    graph: FlowGraph | None = field(default=None, metadata={"omit_default": True})
+    amended: bool = field(default=False, metadata={"omit_default": True})
+
+    def validate(self):
+        if self.graph and (self.graph.max_repairs != self.max_repairs or self.graph.entry != self.entry
+                           or ("analyst" in self.graph.intro) != self.with_analyst):
+            raise ValidationError("Run settings and the graph must agree")
+        if self.amended and not (self.graph and self.graph.can_amend):
+            raise ValidationError("A change request requires coding before analysis")
+
+    @property
+    def intro(self):
+        if self.graph:
+            return self.graph.intro
+        source = "upload" if self.entry == "upload" else "coder"
+        return ("analyst", source) if self.with_analyst else (source,)
 
     def rounds(self) -> tuple[ReviewRound, ...]:
         first = "user" if self.entry == "upload" else "coder"

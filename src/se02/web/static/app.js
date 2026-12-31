@@ -2,7 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const app = {
-  config: null, mode: "demo", run: null, busy: false, tab: "reviews",
+  config: null, graph: null, mode: "demo", run: null, busy: false, tab: "reviews",
   view: "code", version: 0, generation: 0, history: [], comparison: null,
 };
 const statuses = {
@@ -61,39 +61,71 @@ async function request(path, data) {
   return object;
 }
 
+const studio = createDesigner({
+  request,
+  apply: plan => {
+    applyPlan(plan.graph);
+    reset(app.mode);
+    notify("已应用编排，点击运行后才会启动工作流。");
+  },
+});
+
+function applyPlan(graph) {
+  app.graph = graph;
+  if (graph) {
+    $("with-analyst").checked = graph.nodes.some(n => n.id === "analyst");
+    $("max-repairs").value = String(graph.max_repairs);
+  }
+}
+
+function canChange() {
+  return app.mode === "task" && app.graph && studio.selectedOrder(app.graph).join(",")==="coder,analyst";
+}
+
 function updateControls() {
-  const demo = app.mode === "demo";
+  const demo = app.mode === "demo", fileMode = app.mode === "file";
+  const taskMode = app.mode === "task";
   $("demo-input").hidden = $("demo-desc").hidden = !demo;
-  $("upload-input").hidden = demo;
-  $("use-demo").setAttribute("aria-pressed", String(demo));
-  $("use-file").setAttribute("aria-pressed", String(!demo));
+  $("upload-input").hidden = !fileMode;
+  $("task-field").hidden = !taskMode;
+  $("change-field").hidden = !canChange();
+  for (const mode of ["demo","file","task"]) {
+    $("use-"+mode).setAttribute("aria-pressed", String(app.mode===mode));
+  }
   const live = Boolean(app.config?.live_available);
   const planned = $("with-analyst").checked;
-  $("requirements-field").hidden = demo || !planned;
-  $("analyst-hint").textContent = demo
-    ? "先确定验收用例，逐轮对照源码。"
-    : "按你提供的要求生成验收用例，会增加一次模型请求。";
+  $("requirements-field").hidden = !fileMode || !planned;
+  $("analyst-hint").textContent = app.graph ? "角色和上限由画布决定。"
+    : demo ? "先确定验收用例，逐轮对照源码。" : "按题面生成验收用例，增加一次模型请求。";
   document.querySelector("[data-pane=criteria]").hidden = !planned;
   const file = $("source-file").files[0];
   const valid = file && /\.py$/i.test(file.name) && file.size > 0 && file.size <= 32768;
   $("file-info").textContent = file
     ? file.name + " · " + (file.size / 1024).toFixed(1) + " KiB" + (valid ? "" : " · 请选择非空的 .py 文件，最大 32 KiB")
     : "UTF-8 编码，最大 32 KiB";
+  const calls = Number(planned) + Number(!fileMode) + 1 + 2 * Number($("max-repairs").value);
   $("mode-note").textContent = demo
     ? "使用固定响应运行工作流，无需密钥。"
     : live
-      ? "运行时会将源码发送给已配置的模型。上传的代码不会在本机执行。"
-      : "上传需要在服务端配置模型和 SE02_API_KEY。可先切回离线示例。";
-  for (const id of ["scenario", "max-repairs", "source-file", "use-demo", "use-file",
-                    "with-analyst", "task-requirement"]) {
+      ? "运行时将"+(fileMode?"源码与要求":"需求与生成的代码")+"发送给 "+app.config.model+
+        "，最多 "+calls+" 次角色调用，网络重试另计，可能产生费用。"
+      : "在线任务需要服务端配置模型和 SE02_API_KEY。可先切回离线示例。";
+  for (const id of ["scenario","source-file","use-demo","use-file","use-task","task-requirement",
+                    "online-task","change-request","clear-flow","example-change","open-history"]) {
     $(id).disabled = app.busy;
   }
-  const missingTask = !demo && planned && !$("task-requirement").value.trim();
-  $("send-task").disabled = app.busy || !app.config || missingTask || (!demo && (!live || !valid));
-  $("run-label").textContent = app.busy ? "运行中…" : demo ? "运行示例" : "上传并审查";
-  $("open-history").disabled = app.busy;
-  $("compare-budgets").hidden = !demo;
-  $("compare-budgets").disabled = app.busy || !app.config || !demo;
+  $("with-analyst").disabled = $("max-repairs").disabled = app.busy || Boolean(app.graph);
+  $("open-designer").disabled = app.busy || !app.config;
+  $("applied-flow").hidden = !app.graph;
+  $("plan-info").textContent = app.graph ? studio.describe(app.graph) : "";
+  $("view-flow").hidden = !app.run?.graph || Boolean(app.run?.pending_decision);
+  $("compare-budgets").hidden = !demo || Boolean(app.graph);
+  $("compare-budgets").disabled = app.busy || !app.config || $("compare-budgets").hidden;
+  const missingTask = (fileMode && planned && !$("task-requirement").value.trim())
+    || (taskMode && !$("online-task").value.trim());
+  $("send-task").disabled = app.busy || !app.config || missingTask || (!demo && !live) || (fileMode && !valid);
+  $("run-label").textContent = app.busy ? (app.run?.pending_decision ? "等待确认" : "运行中…")
+    : demo ? "运行示例" : fileMode ? "上传并审查" : "在线运行";
   const canResume = Boolean(app.run?.can_resume);
   $("recovery").hidden = !canResume;
   $("resume-run").hidden = !canResume;
@@ -128,13 +160,24 @@ function renderSteps() {
   const run = app.run;
   $("steps").replaceChildren();
   if (!run) {
+    if (app.graph) {
+      const first = studio.selectedOrder(app.graph);
+      const details = {analyst:"建立验收用例", coder:"按初始需求生成 v1",upload:"保留原稿 v1"};
+      for (const id of first) stage(id,"",details[id]);
+      stage("review_0","","按本轮结果分流");
+      for (let i=1;i<=app.graph.max_repairs;++i) {
+        stage("repair_"+i,"","满足条件才修复");
+        stage("review_"+i,"","修复后必须复审");
+      }
+      return;
+    }
     const file = app.mode === "file";
     if ($("with-analyst").checked) {
       stage("analyst", "", "建立验收用例");
-      if (!file && $("scenario").value === "call_failure") return;
+      if (app.mode === "demo" && $("scenario").value === "call_failure") return;
     }
-    const nodes = file ? ["upload", "review_0", "repair_1", "review_1", "repair_2", "review_2"]
-      : previews[$("scenario").value];
+    const nodes = app.mode === "demo" ? previews[$("scenario").value]
+      : [file ? "upload" : "coder", "review_0", "repair_1", "review_1", "repair_2", "review_2"];
     for (const name of nodes.slice(0, 2 + 2 * Number($("max-repairs").value))) {
       const help = {coder: "生成初稿 v1", upload: "保留原稿 v1", review_0: "核对需求与边界",
         repair_1: "按意见生成 v2", review_1: "检查 v2", repair_2: "再次修复", review_2: "检查 v3"};
@@ -228,7 +271,8 @@ function renderCode() {
     $("code").append(el("p", "sample-info", "示例要求 · 以下为验收用例，尚未运行"));
     showLines("def total(values):\n    # 补全求和逻辑\n    ...\n\nassert total([2, 3]) == 5\nassert total([]) == 0");
   } else {
-    $("code").append(el("p", "sample-info", !run ? "选择文件后，运行审查以查看代码与修复差异。"
+    $("code").append(el("p", "sample-info", !run ? (app.mode==="task"
+      ? "输入需求后，编码角色将生成 Python 初稿。" : "选择文件后，运行审查以查看代码与修复差异。")
       : pending(run) ? "等待工作流完成并核对版本…" : "没有可供展示的已核验源码。"));
   }
 }
@@ -268,7 +312,8 @@ function renderReviews(run) {
     }
   }
   if (run.status === "needs_attention") {
-    $("detail").append(el("p", "warning", "已用完修复次数，最后一版未通过。请人工检查审查意见。"));
+    const why = run.inspection?.decisions?.at(-1)?.detail || "已用完修复次数，最后一版未通过。";
+    $("detail").append(el("p", "warning", why+" 请人工检查审查意见。"));
   }
   if (run.status === "failed") {
     const message = run.can_resume
@@ -353,13 +398,24 @@ function renderDetail() {
       };
       const scenario = $("scenario").value;
       const noRepairs = Number($("max-repairs").value) === 0;
-      const note = noRepairs && ["repair_pass", "always_reject", "repair_failure"].includes(scenario)
-        ? "修复上限为 0。初稿在空输入时出错，审查退回后将直接转为待人工处理。" : notes[scenario];
+      const rejected = ["repair_pass", "always_reject", "repair_failure"].includes(scenario);
+      let note = notes[scenario];
+      if (rejected && noRepairs) {
+        note = "修复上限为 0。初稿在空输入时出错，审查退回后将直接转为待人工处理。";
+      } else if (rejected && app.graph) {
+        note = "初稿在空列表时返回 None，审查会报告主要问题。后续是否修复由画布中的分流条件决定。";
+      }
       entry("这次要检查什么").append(el("p", "", note));
       const block = entry("验收条件");
       block.append(el("pre", "testcase", "total([2, 3])  →  5\ntotal([])      →  0"));
     } else {
-      entry("保留上传原稿").append(el("p", "", "你的文件会作为 v1 直接进入审查，修复时生成新版本。"));
+      if (app.mode==="file") {
+        entry("保留上传原稿").append(el("p", "", "你的文件会作为 v1 直接进入审查，修复时生成新版本。"));
+      } else {
+        entry("在线生成").append(el("p","",canChange() ?
+          "编码只读取初始需求。需求分析再接收补充要求，审查与修复使用更新后的题面。"
+          : "从需求生成初稿，再核对实现。你可以通过编排工作流改变分析顺序和修复条件。"));
+      }
       entry("确认后再提交").append(el("p", "", "代码与审查要求将发送至服务端配置的模型。请先移除敏感内容。"));
     }
     return;
@@ -376,16 +432,107 @@ function renderDetail() {
     if (!run.messages.length) entry("暂无已核验的消息");
   } else {
     for (const event of run.events) {
+      if (event.phase==="route") {
+        entry("v"+event.artifact_version+" · 动态分流").append(el("p","",event.detail));
+        continue;
+      }
       const provider = event.phase === "provider" ? " · 模型请求 " + event.attempt : "";
       const block = entry(nodeLabel(event.node) + provider, statuses[event.status],
         event.status === "failed" ? "fail" : "");
       const version = event.artifact_version ? "v" + event.artifact_version + " · " : "";
       const duration = event.elapsed_ms === null ? "" : " · " + event.elapsed_ms.toFixed(1) + " ms";
       block.append(el("p", "minor", version + event.node + duration));
-      if (event.detail) block.append(el("p", "", event.status === "failed" ? "该步骤未完成。" : event.detail));
+      if (event.usage) {
+        const u = event.usage;
+        block.append(el("p","minor",u.model+" · 输入 "+u.prompt_tokens+" / 输出 "+u.completion_tokens+" tokens"));
+      }
+      const detail = event.status === "failed" ? "该步骤未完成。"
+        : event.detail==="HTTP request started" ? "已向模型发送请求。"
+        : event.detail==="HTTP response accepted" ? "收到模型响应，仍需校验角色输出。" : event.detail;
+      if (detail) block.append(el("p", "", detail));
     }
     if (!run.events.length) entry("暂无事件");
   }
+}
+
+function renderRouting(run) {
+  const gate = run?.pending_decision;
+  $("gate").hidden = !gate;
+  if (gate) {
+    if ($("gate").dataset.ticket !== gate.ticket) {
+      $("gate").dataset.ticket = gate.ticket;
+      $("gate-title").textContent = "v"+gate.version+" 审查未通过，等待选择";
+      $("gate-report").textContent = gate.report.summary+"　"+
+        gate.report.issues.map(i=>i.issue_id+" · "+i.description).join("　");
+      $("gate-code").textContent = gate.source;
+      $("approve-repair").disabled = $("decline-repair").disabled = false;
+      $("gate").querySelector("details").open=false;
+    }
+    $("gate-note").textContent = "还可修复 "+(run.max_repairs-run.repair_count)+" 次。"+
+      (run.mode==="http" ? "继续将调用在线模型，可能产生费用。" : "")+
+      gate.seconds_left+" 秒内未选择将转人工处理。";
+  } else {
+    delete $("gate").dataset.ticket;
+    $("gate-code").textContent = $("gate-report").textContent = "";
+  }
+  const events = (run?.events || []).filter(e=>e.phase==="route");
+  $("route-log").hidden = !events.length;
+  $("route-log").replaceChildren();
+  for (const event of events) {
+    $("route-log").append(el("span",event.decision.target,"v"+event.artifact_version+" · "+event.detail));
+  }
+  studio.observe(run);
+}
+
+async function answerGate(choice) {
+  const run = app.run;
+  if (!run?.pending_decision || $("approve-repair").disabled) return;
+  const ticket = run.pending_decision.ticket;
+  $("approve-repair").disabled = $("decline-repair").disabled = true;
+  try {
+    await request("/api/runs",{decide:run.id,ticket,choice});
+    notify(choice==="repair" ? "已确认继续修复。" : "已转人工处理。");
+  } catch (error) {
+    if (app.run?.pending_decision?.ticket===ticket) {
+      $("approve-repair").disabled = $("decline-repair").disabled = false;
+      showError(error.message);
+    }
+  }
+}
+
+async function openDesigner(readonly) {
+  const graph = readonly ? app.run?.graph : app.graph;
+  if (readonly && !graph) return;
+  try {
+    await studio.open({mode:app.mode,graph,analyst:$("with-analyst").checked,
+      limit:Number($("max-repairs").value),run:readonly ? app.run : null});
+  } catch(error) {
+    showError("编排器无法打开。"+error.message);
+  }
+}
+
+function chooseMode(mode) {
+  if (app.busy) return;
+  if ((mode==="file") !== (app.mode==="file")) applyPlan(null);
+  if (mode==="task" && !app.graph) {
+    $("with-analyst").checked = true;
+    $("max-repairs").value = "1";
+  }
+  reset(mode);
+}
+
+async function sampleChange() {
+  if (app.busy) return;
+  try {
+    const generation = app.generation;
+    const plan = await request("/api/plan",{template:{entry:"task", analyst:"after", limit:1, rule:"major"}});
+    if (generation!==app.generation || app.mode!=="task" || app.busy) return;
+    applyPlan(plan.graph);
+    $("online-task").value="实现纯函数 distinct(values)，输入是整数列表。返回去重后按数值升序排列的新列表，不修改输入。空列表返回空列表。";
+    $("change-request").value="取消数值排序。严格保留每个整数首次出现的顺序。例如 distinct([3,1,3,2,1]) 应返回 [3,1,2]。仍返回新列表，不修改输入。";
+    reset("task");
+    notify("示例已填入，尚未请求模型。");
+  } catch (error) {showError(error.message);}
 }
 
 function render() {
@@ -394,17 +541,24 @@ function render() {
     ? "求和函数审查" : "在线审查");
   $("status").textContent = !run ? "尚未运行" : statuses[run.status];
   $("status").className = run?.status || "";
+  if (run?.pending_decision) {
+    $("status").className = "waiting";
+    $("status").textContent = "等待确认";
+  }
   const parts = [];
   if (run) {
     parts.push(run.mode === "mock" ? "离线示例" : "在线模型");
     parts.push("修复 " + run.repair_count + "/" + run.max_repairs + " 次");
     parts.push(run.versions.length + " 个版本");
     if (run.inspection?.resumed_from) parts.push("复用 " + run.inspection.reused_nodes.length + " 个节点");
+    const usage = run.inspection?.usage;
+    if (usage) parts.push(usage.recorded_calls+" 次已报告用量 · "+(usage.prompt_tokens+usage.completion_tokens)+" tokens");
     parts.push("记录 " + run.id.slice(0, 7));
   }
   $("run-info").textContent = parts.join("　·　");
   updateControls();
   renderComparison();
+  renderRouting(run);
   renderSteps();
   renderCode();
   renderDetail();
@@ -430,7 +584,7 @@ async function refreshHistory() {
       ? scenarios[run.scenario] + " · 上限 " + run.max_repairs + " 次 · 对照 " + run.comparison.slice(0, 5)
       : run.filename || (run.mode === "mock" ? "求和示例 · " + scenarios[run.scenario] : run.title);
     const date = new Date(run.created_at).toLocaleString("zh-CN", { hour12:false });
-    button.append(el("span", "", title), el("small", "", date + " · " + run.id.slice(0, 7)),
+    button.append(el("span", "", (run.designed ? "编排 · " : "")+title), el("small", "", date + " · " + run.id.slice(0, 7)),
       el("span", "tag " + ({succeeded:"pass",failed:"fail"}[run.status] || ""), statuses[run.status]));
     button.addEventListener("click", () => {
       $("history").close();
@@ -486,7 +640,7 @@ async function loadComparison(group, generation) {
 }
 
 async function compareBudgets() {
-  if (app.busy || app.mode !== "demo") return;
+  if (app.busy || app.mode !== "demo" || app.graph) return;
   const generation = ++app.generation;
   Object.assign(app, {busy:true, run:null, comparison:null, version:0});
   showError();
@@ -505,7 +659,7 @@ async function compareBudgets() {
   }
 }
 
-async function readRun(id, comparison = null) {
+async function readRun(id, comparison = null, fromSubmission = false) {
   const generation = ++app.generation;
   const sameGroup = app.comparison?.branches.some(branch => branch.id === id);
   Object.assign(app, { busy:true, version:0, run:null, tab:"reviews", view:"code",
@@ -518,13 +672,19 @@ async function readRun(id, comparison = null) {
       const run = await request("/api/runs/" + id);
       if (generation !== app.generation) return;
       if (!app.run) {
+        applyPlan(run.graph || null);
         $("with-analyst").checked = Boolean(run.with_analyst);
+        if (run.mode==="http" && !run.filename) {
+          $("online-task").value=run.task;
+          $("change-request").value=run.change_request||"";
+        }
+        if (!fromSubmission) $("source-file").value="";
         if (run.with_analyst && run.filename) $("task-requirement").value = run.task;
         app.tab = run.with_analyst ? "criteria" : "reviews";
       }
       app.run = run;
       app.version = run.versions.at(-1)?.version || 0;
-      app.mode = run.mode === "mock" ? "demo" : "file";
+      app.mode = run.mode === "mock" ? "demo" : run.filename ? "file" : "task";
       if (run.mode === "mock") $("scenario").value = run.scenario;
       $("max-repairs").value = run.max_repairs;
       render();
@@ -553,7 +713,13 @@ async function readRun(id, comparison = null) {
 async function buildRequest() {
   const max_repairs = Number($("max-repairs").value);
   const with_analyst = $("with-analyst").checked;
-  if (app.mode === "demo") return {mode:"mock", scenario:$("scenario").value, max_repairs, with_analyst};
+  const settings = app.graph ? {graph:app.graph} : {max_repairs,with_analyst};
+  if (app.mode === "demo") return {mode:"mock", scenario:$("scenario").value, ...settings};
+  if (app.mode === "task") {
+    const body = {mode:"http", task:$("online-task").value.trim(), ...settings};
+    if (canChange() && $("change-request").value.trim()) body.change_request = $("change-request").value.trim();
+    return body;
+  }
   const file = $("source-file").files[0];
   if (!file || file.size > 32768 || !/\.py$/i.test(file.name)) throw new Error("请选择 32 KiB 内的 .py 文件。");
   let source;
@@ -564,7 +730,7 @@ async function buildRequest() {
     throw new Error("无法读取源码，请检查文件是否为 UTF-8 编码。");
   }
   if (!source.trim() || source.includes("\0")) throw new Error("文件为空或包含空字符。");
-  const body = {mode:"http", filename:file.name, source, max_repairs, with_analyst};
+  const body = {mode:"http", filename:file.name, source, ...settings};
   if (with_analyst) body.task = $("task-requirement").value.trim();
   return body;
 }
@@ -576,7 +742,7 @@ async function submitRun(retry = false) {
   updateControls();
   try {
     const { id } = await request("/api/runs", retry ? {resume: app.run.id} : await buildRequest());
-    await readRun(id);
+    await readRun(id, null, !retry);
   } catch (error) {
     app.busy = false;
     updateControls();
@@ -591,8 +757,16 @@ $("composer").addEventListener("submit", event => {
 $("resume-run").onclick = () => submitRun(true);
 $("compare-budgets").onclick = compareBudgets;
 
-$("use-demo").onclick = () => reset("demo");
-$("use-file").onclick = () => reset("file");
+$("use-demo").onclick = () => chooseMode("demo");
+$("use-file").onclick = () => chooseMode("file");
+$("use-task").onclick = () => chooseMode("task");
+$("open-designer").onclick = () => openDesigner(false);
+$("view-flow").onclick = () => openDesigner(true);
+$("clear-flow").onclick = () => {applyPlan(null);reset(app.mode);};
+$("example-change").onclick = sampleChange;
+$("online-task").oninput = $("change-request").oninput = () => app.run ? reset(app.mode) : updateControls();
+$("approve-repair").onclick = () => answerGate("repair");
+$("decline-repair").onclick = () => answerGate("manual");
 $("source-file").onchange = () => {
   $("task-requirement").value = "";
   reset("file");
@@ -638,7 +812,7 @@ $("download").onclick = async () => {
   } catch (error) { showError(error.message); }
 };
 document.addEventListener("keydown", event => {
-  if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !$("history").open) {
+  if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !$("history").open && !$("designer").open) {
     event.preventDefault();
     $("send-task").click();
   }
@@ -648,7 +822,7 @@ async function start() {
   render();
   try {
     app.config = await request("/api/config");
-    $("connection").textContent = app.config.live_available ? "模型已配置" : "离线可用";
+    $("connection").textContent = app.config.live_available ? app.config.model || "模型已配置" : "离线可用";
     $("max-repairs").value = app.config.max_repairs;
     const runs = await refreshHistory();
     if (runs.length && !app.generation && !app.busy) await readRun(runs[0].id);

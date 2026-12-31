@@ -82,7 +82,7 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
                 host = self._host()
                 path = self._path()
                 if method == 'POST':
-                    if path != '/api/runs':
+                    if path not in ('/api/runs', '/api/plan'):
                         raise ApiError(404,'Not found')
                     if self.headers.get_all('Origin',[]) != ['http://' + host] or self.headers.get_all('X-SE02-Request',[]) != ['1']:
                         raise ApiError(403,'Same-origin JSON request required')
@@ -109,9 +109,12 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
                                 data[key]=value
                             return data
                         body = json.loads(raw.decode('utf-8'),object_pairs_hook=unique,parse_constant=lambda value: (_ for _ in ()).throw(ValueError('nonfinite number')))
-                    except (ValueError,UnicodeError):
+                    except (ValueError, UnicodeError, RecursionError):
                         raise ApiError(400,'Invalid JSON body') from None
-                    self._json(202,manager.submit(body))
+                    if path == "/api/plan":
+                        self._json(200, manager.preview(body))
+                    else:
+                        self._json(202, manager.submit(body))
                     return
                 if path == '/api/config':
                     self._json(200,manager.config())
@@ -129,7 +132,14 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
                     else:
                         self._json(200,manager.snapshot(tail))
                 else:
-                    known = {'/':('index.html','text/html; charset=utf-8'),'/index.html':('index.html','text/html; charset=utf-8'),'/styles.css':('styles.css','text/css; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8')}
+                    known = {
+                        "/": ("index.html", "text/html; charset=utf-8"),
+                        "/index.html": ("index.html", "text/html; charset=utf-8"),
+                        "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+                        "/designer.css": ("designer.css", "text/css; charset=utf-8"),
+                        "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+                        "/designer.js": ("designer.js", "text/javascript; charset=utf-8"),
+                    }
                     if path not in known:
                         raise ApiError(404,'Not found')
                     name, media = known[path]

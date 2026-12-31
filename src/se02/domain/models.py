@@ -3,11 +3,13 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+import re
 from typing import Literal
 
 from .base import Contract, identifier, relative_ref, text, utc_now
 from .criteria import AcceptancePlan, CaseAssessment
 from .errors import ValidationError
+from .graph import Route
 
 RunStatus = Literal["pending", "running", "succeeded", "failed", "needs_attention"]
 NodeStatus = Literal["pending", "running", "completed", "failed", "skipped"]
@@ -30,6 +32,12 @@ class Task(Contract):
         text(self.description, "description")
         if len(self.description) > 10000:
             raise ValidationError("description: maximum 10000 characters")
+
+    UPDATE_HEADER = "\n\n补充验收要求（如有冲突，以此为准）\n"
+
+    def amended(self, change: str) -> "Task":
+        text(change, "change_request")
+        return replace(self, description=self.description + self.UPDATE_HEADER + change)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -196,19 +204,42 @@ class RunState(Contract):
 
 
 @dataclass(frozen=True, kw_only=True)
+class ModelUsage(Contract):
+    """Only the reported public model ID and token counts may enter the journal."""
+
+    model: str
+    prompt_tokens: int
+    completion_tokens: int
+
+    def validate(self):
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,95}", self.model):
+            raise ValidationError("invalid model label")
+        if not all(0 <= n < 100_000_000 for n in (self.prompt_tokens, self.completion_tokens)):
+            raise ValidationError("invalid token counts")
+
+
+@dataclass(frozen=True, kw_only=True)
 class ExecutionEvent(Contract):
     run_id: str
     node: str
     status: NodeStatus
     attempt: int = 1
-    phase: Literal["node", "provider"] = "node"
+    phase: Literal["node", "provider", "route"] = "node"
     artifact_version: int | None = None
     elapsed_ms: float | None = None
     detail: str | None = None
     created_at: datetime = field(default_factory=utc_now)
     schema_version: Literal[1] = 1
+    decision: Route | None = field(default=None, metadata={"omit_default": True})
+    usage: ModelUsage | None = field(default=None, metadata={"omit_default": True})
 
     def validate(self):
+        if self.usage and (self.phase != "provider" or self.status != "completed"):
+            raise ValidationError("usage requires a completed model request")
+        if (self.decision is not None) != (self.phase == "route"):
+            raise ValidationError("Only route events must carry a decision")
+        if self.phase == "route" and (self.status != "completed" or not self.artifact_version or self.attempt != 1):
+            raise ValidationError("Route event needs one completed review")
         identifier(self.run_id, "run_id")
         identifier(self.node, "node")
         positive(self.attempt, "attempt")

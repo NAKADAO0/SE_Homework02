@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": "start",
+      "x": 24,
+      "y": 95
+    },
+    {
+      "id": "reviewer",
+      "x": 662,
+      "y": 95
+    },
+    {
+      "id": "done",
+      "x": 1000,
+      "y": 95
+    },
+    {
+      "id": "manual",
+      "x": 1000,
+      "y": 346
+    },
+    {
+      "id": "coder",
+      "x": 230,
+      "y": 95
+    },
+    {
+      "id": "analyst",
+      "x": 445,
+      "y": 95
+    },
+    {
+      "id": "router",
+      "x": 662,
+      "y": 346
+    },
+    {
+      "id": "fixer",
+      "x": 336,
+      "y": 346
+    }
+  ],
+  "edges": [
+    {
+      "source": "start",
+      "port": "next",
+      "target": "coder"
+    },
+    {
+      "source": "coder",
+      "port": "next",
+      "target": "analyst"
+    },
+    {
+      "source": "analyst",
+      "port": "next",
+      "target": "reviewer"
+    },
+    {
+      "source": "reviewer",
+      "port": "pass",
+      "target": "done"
+    },
+    {
+      "source": "reviewer",
+      "port": "fail",
+      "target": "router"
+    },
+    {
+      "source": "router",
+      "port": "repair",
+      "target": "fixer"
+    },
+    {
+      "source": "router",
+      "port": "manual",
+      "target": "manual"
+    },
+    {
+      "source": "fixer",
+      "port": "next",
+      "target": "reviewer"
+    }
+  ],
+  "max_repairs": 1,
+  "rule": "major"
+}

@@ -56,6 +56,25 @@ class WebTests(unittest.TestCase):
                 return item
             time.sleep(.08)
         self.fail('run did not finish')
+    def test_preview_requires_local_origin_and_never_runs_a_workflow(self):
+        for body in [{"template": {}}, {"graph": {}}]:
+            self.assertEqual(self.request("POST", "/api/plan", body, {"Origin": "http://example.test"})[0], 403)
+        status, data = self.request("POST", "/api/plan", {"template": {"analyst": "after", "rule": "blocker"}})
+        self.assertEqual(status, 200)
+        preview = json.loads(data)
+        self.assertEqual(preview["intro"], ["coder", "analyst"])
+        drawing = preview["graph"]
+        self.assertEqual(self.request("POST", "/api/plan", {"graph": drawing})[0], 200)
+        self.assertEqual(self.manager.runs()["runs"], [])
+        status, value = self.request("POST", "/api/runs", {"graph": drawing, "scenario": "repair_pass"})
+        self.assertEqual(status, 202)
+        run = self.wait(json.loads(value)["id"])
+        self.assertEqual(run["status"], "needs_attention")
+        self.assertEqual(run["repair_count"], 0)
+        drawing["edges"].clear()
+        for path in ("/api/plan", "/api/runs"):
+            self.assertEqual(self.request("POST", path, {"graph": drawing})[0], 400)
+
     def test_comparison_endpoint_rejects_live_data_and_preserves_run_links(self):
         for invalid in ({"compare": True, "mode": "http"}, {"compare": True, "source": "pass"}):
             self.assertEqual(self.request("POST", "/api/runs", invalid)[0], 400)

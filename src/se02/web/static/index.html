@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FlowReview · Python 审查工作流</title>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/designer.css">
+  <script defer src="/designer.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -32,6 +34,7 @@
         <h1 id="page-title">审查工作台</h1>
         <div class="switch" aria-label="任务来源" role="group">
           <button id="use-demo" aria-pressed="true">离线示例</button>
+          <button id="use-task" aria-pressed="false">在线需求</button>
           <button id="use-file" aria-pressed="false">上传代码</button>
         </div>
       </div>
@@ -55,6 +58,16 @@
           <input id="source-file" type="file" accept=".py,text/x-python" aria-describedby="file-info">
           <p id="file-info">UTF-8 编码，最大 32 KiB</p>
         </div>
+        <div id="task-field" hidden>
+          <div class="row"><label for="online-task">初始需求</label>
+            <button type="button" class="plain" id="example-change">填入需求变更示例</button>
+          </div>
+          <textarea id="online-task" rows="2" maxlength="10000" placeholder="写出 Python 函数名、输入约束与返回值。"></textarea>
+          <div id="change-field" hidden>
+            <label for="change-request">初稿后的补充要求（可选）</label>
+            <textarea id="change-request" rows="2" maxlength="8000" placeholder="初稿完成后交给需求分析、审查和修复角色，编码角色只能看到初始需求。"></textarea>
+          </div>
+        </div>
         <div id="budget">
           <label for="max-repairs">最多修复</label>
           <select id="max-repairs">
@@ -73,11 +86,19 @@
             <span>需求分析 Agent</span>
           </label>
           <span id="analyst-hint">先确定验收用例，逐轮对照源码。</span>
+          <button type="button" class="light" id="open-designer">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="6" rx="1.5"/><rect x="14" y="15" width="7" height="6" rx="1.5"/><path d="M6.5 9v6q0 3 3 3H14m-4-12h6.5q2 0 2 2v3"/></svg>
+            编排工作流
+          </button>
           <button type="button" class="light" id="compare-budgets" disabled
                   title="用同一题面并行运行 0、1、2 次修复上限，不调用在线模型">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 12h16M4 19h16M9 2v6m6 1v6M7 16v6"/></svg>
             并行对比修复上限
           </button>
+          <div id="applied-flow" hidden>
+            <strong>画布流程</strong><span id="plan-info"></span>
+            <button type="button" id="clear-flow" class="plain">恢复快捷设置</button>
+          </div>
           <div id="requirements-field" hidden>
             <label for="task-requirement">预期功能与边界条件</label>
             <textarea id="task-requirement" rows="2" maxlength="10000"
@@ -101,7 +122,19 @@
         <h2 id="run-title">工作流预览</h2>
         <span id="status" role="status">尚未运行</span>
         <span id="run-info"></span>
+        <button id="view-flow" type="button" class="light" hidden>查看执行路径</button>
       </div>
+      <div id="gate" role="region" aria-label="人工决策" hidden>
+        <div><h3 id="gate-title">等待确认</h3><p id="gate-report"></p>
+          <p id="gate-note"></p>
+          <details><summary>查看待修复源码</summary><pre id="gate-code"></pre></details>
+        </div>
+        <div class="gate-actions">
+          <button type="button" class="light" id="decline-repair">转人工处理</button>
+          <button type="button" class="primary" id="approve-repair">继续修复并复审</button>
+        </div>
+      </div>
+      <div id="route-log" hidden></div>
       <div id="recovery" hidden>
         <span id="recovery-note"></span>
         <button type="button" class="light" id="resume-run">从中断处继续</button>
@@ -140,6 +173,115 @@
     </section>
     <footer><span>FlowReview</span><span>运行记录保存在本机</span></footer>
   </main>
+  <dialog id="designer" aria-labelledby="designer-title">
+    <div class="designer-shell">
+      <header class="designer-top">
+        <span class="designer-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="6" rx="1.5"/><rect x="14" y="15" width="7" height="6" rx="1.5"/><path d="M6.5 9v6q0 3 3 3H14m-4-12h6.5q2 0 2 2v3"/></svg>
+        </span>
+        <div><h2 id="designer-title">编排工作流</h2><p id="designer-context"></p></div>
+        <div class="flow-tools edit-only">
+          <button type="button" class="plain" id="import-flow">导入</button>
+          <input type="file" id="flow-file" accept=".json,application/json" hidden>
+          <button type="button" class="plain" id="restore-flow">读取本机</button>
+          <button type="button" class="light" id="store-flow">保存到本机</button>
+        </div>
+        <button type="button" class="light" id="export-flow">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+          导出 JSON
+        </button>
+        <button type="button" class="plain" id="close-designer" aria-label="关闭编排器">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14m0-14L5 19"/></svg>
+        </button>
+      </header>
+      <div class="studio-toolbar">
+        <div class="edit-only flow-presets">
+          <label for="preset">模板</label>
+          <select id="preset">
+            <option value="custom">当前流程</option>
+            <option value="before">先分析再编码</option>
+            <option value="after">先编码再补充需求</option>
+            <option value="gate">退回时人工确认</option>
+            <option value="review">只审查，不修复</option>
+            <option value="blank">空白画布</option>
+          </select>
+          <button class="light" id="swap-order" type="button" title="交换需求分析和初稿的执行顺序">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h15l-4-4M20 17H5l4 4"/></svg>
+            交换先后
+          </button>
+        </div>
+        <div id="playback-title" hidden>实际执行路径</div>
+        <div class="studio-actions">
+          <button id="undo-flow" class="plain edit-only" type="button" aria-label="撤销" title="撤销 Ctrl+Z"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10q6 0 6 6v3"/></svg></button>
+          <button id="redo-flow" class="plain edit-only" type="button" aria-label="重做" title="重做 Ctrl+Y"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 5 5-5 5m5-5H10q-6 0-6 6v3"/></svg></button>
+          <button id="layout-flow" class="light edit-only" type="button">自动布局</button>
+          <button id="zoom-out" type="button" class="plain" aria-label="缩小">−</button>
+          <button id="zoom-fit" type="button" class="plain" title="适应画布" aria-label="适应画布">100%</button>
+          <button id="zoom-in" type="button" class="plain" aria-label="放大">＋</button>
+        </div>
+      </div>
+      <div class="studio-body">
+        <div class="studio-main">
+          <div class="studio-palette edit-only">
+            <span>节点库</span><div id="palette" aria-label="拖入或点击添加节点"></div>
+            <small id="palette-hint">拖入或点击添加</small>
+          </div>
+          <div id="viewport" tabindex="0" aria-label="流程画布，可滚动查看">
+            <svg id="flow-map" viewBox="0 0 1220 610" role="group" aria-label="工作流节点与连线">
+              <defs>
+                <pattern id="grid" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.1" fill="#d2dfdd"/></pattern>
+              </defs>
+              <rect width="1220" height="610" fill="url(#grid)" id="board"/>
+              <g id="flow-links"></g><g id="flow-nodes"></g>
+              <path id="wire" class="ghost-wire" visibility="hidden"></path>
+            </svg>
+          </div>
+          <div class="canvas-key">
+            <span class="legend success">通过</span><span class="legend reject">退回</span>
+            <span class="legend loop">修复与复审</span>
+            <span class="legend manual">转人工</span>
+          </div>
+        </div>
+        <aside class="inspector" aria-label="流程规则">
+          <h3 id="inspector-title">动态分流</h3>
+          <p id="inspector-note">审查通过后交付。未通过时，根据本轮报告选择下一步。</p>
+          <div class="inspector-fields">
+            <div><label for="flow-limit">最多修复</label>
+              <select id="flow-limit">
+                <option value="0">0 次 · 只审查</option><option value="1">1 次</option><option value="2">2 次</option>
+              </select>
+            </div>
+            <div><label for="flow-rule">退回后的处理</label>
+              <select id="flow-rule">
+                <option value="always">有额度就修复</option>
+                <option value="major">主要或严重问题</option>
+                <option value="blocker">仅严重问题</option>
+                <option value="unmet">存在未满足的用例</option>
+                <option value="progress">重复问题转人工</option>
+                <option value="ask">每轮人工确认</option>
+              </select>
+            </div>
+          </div>
+          <p id="rule-caption"></p>
+          <div id="selection" class="edit-only">
+            <h3 id="selection-title">编辑画布</h3>
+            <p id="selection-text"></p>
+            <button type="button" class="light" id="delete-node" hidden>移除节点</button>
+            <button type="button" class="light" id="delete-link" hidden>断开连线</button>
+          </div>
+          <div id="run-branches" hidden></div>
+        </aside>
+      </div>
+      <div id="designer-foot">
+        <div class="validation">
+          <strong id="flow-verdict" role="status">正在核对连线…</strong>
+          <span id="flow-help">连接输出圆点和目标节点。编排图不包含源码、题面或密钥。</span>
+        </div>
+        <button id="apply-flow" type="button" class="primary" disabled>应用到工作台</button>
+      </div>
+      <div id="designer-toast" role="status" hidden></div>
+    </div>
+  </dialog>
   <dialog id="history" aria-labelledby="history-title">
     <div class="row"><h2 id="history-title">运行记录</h2><button class="light" id="close-history">关闭</button></div>
     <div id="history-list"></div>

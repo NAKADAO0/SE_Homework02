@@ -1,8 +1,8 @@
 # Lab2 · FlowReview 代码审查与修复工作流
 
-给出函数需求，或上传 Python 文件。编码、审查和修复三个 Agent 围绕同一份任务和源码协作。打开可选的需求分析 Agent，可以在生成代码前确定验收用例，观察同一条用例在哪轮失败、对应哪行代码，以及修复后如何复审。
+输入函数需求或上传 Python 文件，沿着工作流查看初稿、问题、修复和复审。默认由编码、审查和修复三个 Agent 协作。加入需求分析 Agent 后，可以先明确验收标准，也可以先写初稿再引入需求变更。拖拽连线决定执行顺序，审查结果决定是否继续修复。
 
-[架构和数据契约](Design.md) · [使用文档](docs/CLI_GUIDE.md) · [验收用例](docs/ACCEPTANCE.md)
+[拖拽编排与分支决策](docs/DESIGNER.md) · [架构和数据契约](Design.md) · [使用文档](docs/CLI_GUIDE.md) · [验收用例](docs/ACCEPTANCE.md)
 
 ## 三分钟复现
 
@@ -23,6 +23,16 @@ python -m se02 acm-review --source src/se02/examples/cses1643_v1.py
 
 三个入口都使用固定的离线示例。CSES 1643 演示只识别配套源码及修复版。审查通过表示当前检查接受了候选代码，业务正确性仍需独立测试。
 
+## 动手编排一条工作流
+
+保持上面的 `PYTHONPATH` 设置，执行 `python -m se02.web --port 8763`，打开[本机工作台](http://127.0.0.1:8763)。
+
+1. 选择“离线示例 → 修复后通过”，点“编排工作流”。选“先分析再编码”，把分析节点拖到编码节点上，观察箭头变为先编码、后分析。
+2. 选择“每轮人工确认”并“应用到工作台”。点“运行示例”，在第一次退回时检查源码和报告。确认修复后，打开“查看执行路径”核对两次审查。
+3. 把规则改为“仅严重问题”再运行。相同的 `major` 问题这次转人工，修复次数为 0，终稿不能下载。
+
+可导出 JSON，用 `python -m se02 demo --scenario repair_pass --graph examples/flows/change.json` 运行配套的[流程图](examples/flows/change.json)。[编排指南](docs/DESIGNER.md)还给出在线需求变更与离线对照实验。上传代码会跳过编码角色。
+
 ## 观察四个角色如何协作
 
 ```powershell
@@ -41,7 +51,7 @@ python -m se02 inspect $run.run_dir
 
 ## 用浏览器查看协作过程
 
-保持上面的 `PYTHONPATH` 设置，执行 `python -m se02.web --port 8763`，打开[本机工作台](http://127.0.0.1:8763)，选择“修复后通过”并点击“运行示例”。
+在未应用自定义图的工作台中，先关闭可选的需求分析，保留 2 次修复额度。选择“修复后通过”并点击“运行示例”。
 
 1. 初审指出 v1 在空列表时返回了 `None`。打开“差异”，可以看到 v2 去掉了错误的条件分支。
 2. 在“角色消息”核对 11 条消息的收发方和产物路径。在“事件记录”检查第二次修复为什么跳过。
@@ -73,7 +83,7 @@ python -m se02 inspect $run.run_dir --json
 
 `inspect` 按运行 ID 核对版本、审查、修复、消息和事件，读取已结束的目录，不执行保存的代码。退出码 0 表示记录通过核对。实际工作流结果见摘要中的 `status`。输出不含题面和源码正文。
 
-## 流程和输出
+## 快速运行的流程和输出
 
 ```mermaid
 flowchart TD
@@ -95,7 +105,7 @@ flowchart TD
     B -->|无| N[needs_attention]
 ```
 
-成功运行独立保存在各自的目录中。先读 `run.json` 核对软件版本、输入方式和允许的修复次数，再读 `state.json` 确认终态，沿 `messages.jsonl` 中的 `payload_ref` 找到对应版本。比较 `code/v1.py` 和 `code/v2.py`，再看 `reviews/review_0.json`、`fixes/fix_v2.json` 和 `reviews/review_1.json`。节点与模型尝试在 `events.jsonl` 中分开记录。运行失败会保留已完成的产物。
+成功运行独立保存在各自的目录中。先读 `run.json` 核对软件版本、输入方式和允许的修复次数，再读 `state.json` 确认终态，沿 `messages.jsonl` 中的 `payload_ref` 找到对应版本。比较 `code/v1.py` 和 `code/v2.py`，再看 `reviews/review_0.json`、`fixes/fix_v2.json` 和 `reviews/review_1.json`。节点与模型尝试在 `events.jsonl` 中分开记录。使用编排图时还会记录每轮的分流目标和理由。运行失败会保留已完成的产物。
 
 ## 审查自己的代码
 

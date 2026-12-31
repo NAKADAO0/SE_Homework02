@@ -3,6 +3,7 @@
 from typing import TYPE_CHECKING
 
 from se02.domain import ValidationError
+from se02.domain.graph import MESSAGES
 
 if TYPE_CHECKING:
     from .archive import RunArchive
@@ -45,10 +46,49 @@ def _node_events(events, *, interrupted=False):
         raise ValidationError("Unfinished node in terminal history")
 
 
+def _verify_branches(record: "RunArchive"):
+    """Match every routing choice against the review immediately before it and the frozen graph."""
+    plan = record.metadata.plan if record.metadata else None
+    graph = plan.graph if plan else None
+    pending = None
+    decisions = []
+    for event in record.events:
+        if event.phase == "route":
+            if not graph or not pending or pending.node != event.node or not pending.artifact_version:
+                raise ValidationError("unexpected routing event")
+            version = pending.artifact_version
+            if (version != len(decisions) + 1 or version > len(record.reviews)
+                    or event.artifact_version != version or event.detail != MESSAGES[event.decision.reason]):
+                raise ValidationError("routing event does not match the saved version")
+            prior = record.reviews[version - 2] if version > 1 else None
+            expected = graph.route(record.reviews[version - 1], prior, choice=event.decision.choice)
+            if expected != event.decision:
+                raise ValidationError("routing decision conflicts with review evidence")
+            decisions.append(expected)
+            pending = None
+        else:
+            if pending and not (event.status == "failed" and event.node == pending.node):
+                raise ValidationError("missing routing event after review")
+            pending = (event if graph and event.phase == "node" and event.node.startswith("review_")
+                       and event.status == "completed" else None)
+    if not graph:
+        return
+    for i, decision in enumerate(decisions):
+        if i < record.state.repair_count and decision.target != "fixer":
+            raise ValidationError("repair was not authorized by the review branch")
+    if len(decisions) < record.state.repair_count:
+        raise ValidationError("repair missing its branch")
+    if record.state.status in ("succeeded", "needs_attention"):
+        if (len(decisions) != len(record.reviews) or not decisions
+                or decisions[-1].action != record.state.status):
+            raise ValidationError("terminal state does not match the selected graph branch")
+
+
 def validate_timeline(record: "RunArchive") -> None:
     state = record.state
     interrupted = state.status == "running"
-    nodes = list(_node_events(record.events, interrupted=interrupted))
+    _verify_branches(record)
+    nodes = list(_node_events((e for e in record.events if e.phase != "route"), interrupted=interrupted))
     if record.metadata and record.metadata.resumed_from:
         previous = record.metadata.reused_nodes
         started = tuple(name for name, status, _ in nodes if status == "running")
@@ -79,20 +119,32 @@ def validate_timeline(record: "RunArchive") -> None:
         if record.criteria is not None:
             messages.append(("analyst", receiver, "criteria", "criteria.json"))
 
-    if plan and plan.with_analyst:
-        messages.append(("user", "analyst", "task", "task.json"))
-        stage("analyst", None, None, record.criteria is not None)
-    if not missing:
-        if not uploaded:
-            messages.append(("user", "coder", "task", "task.json"))
-            send_criteria("coder")
-        stage(first, 1 if uploaded else None, 1, bool(record.versions))
+    intro = plan.intro if plan else (first,)
+    current_task = "task.json"
+    criteria_ready = False
+    for name in intro:
+        if missing:
+            break
+        if name == "analyst":
+            if record.updated_task:
+                current_task = "task_update.json"
+            messages.append(("user", "analyst", "task", current_task))
+            criteria_ready = record.criteria is not None
+            stage("analyst", None, None, criteria_ready)
+        else:
+            if not uploaded:
+                messages.append(("user", "coder", "task", current_task))
+                if criteria_ready:
+                    send_criteria("coder")
+            stage(first, 1 if uploaded else None, 1, bool(record.versions))
     for code in record.versions:
+        if missing:
+            break
         v = code.version
         sender = ("user" if uploaded else "coder") if v == 1 else "fixer"
         ref = f"code/v{v}.py"
         report = f"reviews/review_{v-1}.json"
-        messages.extend([("workflow", "reviewer", "task", "task.json"),
+        messages.extend([("workflow", "reviewer", "task", current_task),
                          (sender, "reviewer", "code", ref)])
         send_criteria("reviewer")
         stage(f"review_{v-1}", v, v, v <= len(record.reviews))
@@ -102,7 +154,7 @@ def validate_timeline(record: "RunArchive") -> None:
         if v <= len(record.fixes) or state.current_node == f"repair_{v}":
             if record.reviews[v-1].verdict != "fail" or v > state.repair_count:
                 raise ValidationError("Repair was not authorized by a matching rejection")
-            messages.extend([("workflow", "fixer", "task", "task.json"),
+            messages.extend([("workflow", "fixer", "task", current_task),
                              (sender, "fixer", "code", ref),
                              ("reviewer", "fixer", "review", report)])
             send_criteria("fixer")
