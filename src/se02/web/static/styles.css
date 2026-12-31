@@ -245,3 +245,28 @@ dialog::backdrop { background:#0f272c50; }
 @media (max-width:620px) {
   #compare-budgets { margin:7px 0 0; width:100%; min-height:40px; }
 }
+
+/* Data-only acceptance cases and version-specific observations. */
+#case-editor { flex:1 0 100%; min-width:0; border-top:1px solid var(--line); padding-top:10px; }
+.case-tools { display:flex; flex-wrap:wrap; align-items:center; gap:5px 14px; margin-bottom:8px; }
+.case-tools label { margin:0 auto 0 0; color:var(--ink); }
+#case-spec { display:block; width:100%; min-height:100px; padding:11px 14px; border-radius:9px;
+  resize:vertical; border:1px solid #cbd9d9; color:var(--body); font:13px/1.5 var(--mono); }
+#case-count { color:var(--deep); background:var(--soft); border-radius:5px; padding:1px 5px;
+  max-width:134px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#case-hint { margin-top:7px; }
+#open-cases[aria-expanded="true"] { border-color:var(--accent); color:var(--deep); }
+#behavior-status { white-space:nowrap; }
+.test-result dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:5px 13px;
+  margin:10px 0 0; font-size:13px; }
+.test-result dt { color:var(--muted); }
+.test-result dd { margin:0; color:var(--body); font:13px/1.6 var(--mono); overflow-wrap:anywhere; }
+.tabs:has([data-pane="behavior"]:not([hidden])) { justify-content:space-between; gap:5px; flex-wrap:wrap; }
+.tabs:has([data-pane="behavior"]:not([hidden])) button { font-size:13px; gap:3px; white-space:nowrap; }
+@media (max-width:520px) {
+  .tabs:has([data-pane="behavior"]:not([hidden])) { padding:0 10px; gap:3px; }
+  .tabs:has([data-pane="behavior"]:not([hidden])) button { min-height:40px; font-size:12px; }
+  #behavior-status { font-size:11px; }
+  .case-tools { gap:3px 8px; }
+  .case-tools label { flex-basis:100%; }
+}

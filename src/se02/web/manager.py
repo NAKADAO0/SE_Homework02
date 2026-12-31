@@ -442,7 +442,7 @@ class JobManager:
                         messages=[], fixes=[], diff="", behavior=[], has_acceptance="acceptance" in job)
         if "comparison" in job:
             snapshot["comparison"] = job["comparison"]
-        for key in ("graph", "change_request"):
+        for key in ("graph", "change_request", "acceptance"):
             if key in job:
                 snapshot[key] = job[key]
         if job["status"] == "running":
