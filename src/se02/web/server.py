@@ -132,7 +132,14 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
                     else:
                         self._json(200,manager.snapshot(tail))
                 else:
-                    known = {'/':('index.html','text/html; charset=utf-8'),'/index.html':('index.html','text/html; charset=utf-8'),'/styles.css':('styles.css','text/css; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8')}
+                    known = {
+                        "/": ("index.html", "text/html; charset=utf-8"),
+                        "/index.html": ("index.html", "text/html; charset=utf-8"),
+                        "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+                        "/designer.css": ("designer.css", "text/css; charset=utf-8"),
+                        "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+                        "/designer.js": ("designer.js", "text/javascript; charset=utf-8"),
+                    }
                     if path not in known:
                         raise ApiError(404,'Not found')
                     name, media = known[path]
