@@ -37,7 +37,7 @@ class PackagingTests(unittest.TestCase):
 
     def test_whitelist_manifest_checksum_and_repeatability(self):
         for name in ("unknown.py", "src/pkg/unknown.exe", "docs/.env.production",
-                     "docs/settings.env", "docs/private/notes.md", "runs/result.py",
+                     "docs/settings.env", "docs/private/notes.md", "runs/result.py", "release/live-log.json",
                      "src/pkg/__pycache__/cache.py", "docs/old.zip", "docs/secret.md"):
             self.write(name, "do not distribute")
         result = self.build()
@@ -60,6 +60,13 @@ class PackagingTests(unittest.TestCase):
         self.assertLess(len(first), 200 * 1024 * 1024)
         self.assertEqual(self.build().returncode, 0)
         self.assertEqual(first, self.output.read_bytes())
+
+    def test_non_zip_output_cannot_replace_the_readme(self):
+        self.output = self.root / "README.md"
+        before = self.output.read_bytes()
+        result = self.build()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.output.read_bytes(), before)
 
     def test_rejects_external_symlink(self):
         outside = Path(self.temp.name) / "outside.py"

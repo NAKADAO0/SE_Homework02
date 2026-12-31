@@ -64,7 +64,7 @@ python -m unittest discover -s tests -v
 python scripts/build_release.py
 ```
 
-新源码包位于 `dist/SE_02-source.zip`，随附 SHA-256 校验值和包内清单。课程备份提交需使用本人学号和姓名命名。
+新源码包位于 `dist/SE_Homework02-source.zip`，随附 SHA-256 校验值和包内清单。课程备份提交需使用本人学号和姓名命名。
 
 - [架构说明](Design.md) 和 [编排扩展](docs/WORKFLOW_GUIDE.md) 解释版本绑定、角色替换与本地检查。
 - [Web 接口](docs/WEB_UI.md) 和 [模型适配](docs/HTTP_PROVIDER.md) 说明配置、超时与错误。
