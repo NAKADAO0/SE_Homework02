@@ -54,3 +54,16 @@ python -m se02 run --task examples/tasks/sum.txt --source examples/sum_v1.py --c
 仅提供题面时，编码角色生成第一版。提供 `--source` 时，上传内容按原始换行保存为 v1。添加 `--check-syntax` 后，每一次审查都先做编译检查。用 `--max-repairs 0` 只审查，用 `--output-dir` 指定运行父目录。
 
 命令行显式参数优先，随后读取同名的 `SE02_` 环境变量、TOML 与默认值。服务密钥只从 `SE02_API_KEY` 获取。完整配置范围见 [HTTP 模型适配](HTTP_PROVIDER.md)。
+
+## 在命令行验收模型
+
+[验收脚本](../examples/live_acceptance.py) 与 `se02 run` 共用配置、HTTP 客户端和修复次数上限。它只接受 `http` 服务，模型请求使用 `reasoning_effort=low`。先确认服务支持这一参数，并按上文设置密钥。下面的命令会发送题面和代码，可能产生费用。
+
+```powershell
+python examples/live_acceptance.py --config config.example.toml --task examples/tasks/sum.txt
+python examples/live_acceptance.py --config config.example.toml --inject-defect --evidence runs/sum-check
+```
+
+第一条命令由模型生成初稿。第二条使用求和样例的已知缺陷，模型负责审查和修复。脚本不会执行生成的 Python 代码。
+
+省略 `--config` 时通过 `SE02_BASE_URL`、`SE02_MODEL` 和 `SE02_API_KEY` 配置。`--evidence` 必须指向尚不存在的目录，脚本向其中复制运行文件和 `acceptance.json`。分享前请检查文件中的题面、源码及服务地址。

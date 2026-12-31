@@ -76,7 +76,7 @@ class HttpProviderTests(unittest.TestCase):
 
     def test_connection_failures_retry_without_leaking_exception_details(self):
         provider = HttpProvider(base_url="https://example.invalid/v1", model="fixture", api_key="unit-test-key", retry_delay=0)
-        with patch("se02.providers.http.OpenerDirector.open", side_effect=URLError("unit-test-key")) as open_call:
+        with patch("urllib.request.OpenerDirector.open", side_effect=URLError("unit-test-key")) as open_call:
             with self.assertRaises(ProviderError) as caught:
                 provider.complete(REQUEST)
             self.assertEqual(open_call.call_count, 2)

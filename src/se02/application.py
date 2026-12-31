@@ -7,12 +7,12 @@ from se02.domain import ValidationError
 DEMO_TASK = "Implement total(values) returning the sum of numbers; empty input must return 0."
 
 
-def build_http_provider(settings: Settings) -> providers.HttpProvider:
+def build_http_provider(settings: Settings, *, reasoning_effort: str | None = None) -> providers.HttpProvider:
     settings.require_http()
     return providers.HttpProvider(
         base_url=settings.base_url, model=settings.model, api_key=settings.api_key,
         timeout=settings.timeout, max_retries=settings.max_retries,
-        retry_delay=settings.retry_delay,
+        retry_delay=settings.retry_delay, reasoning_effort=reasoning_effort,
     )
 
 

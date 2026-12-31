@@ -120,15 +120,20 @@ def _acm_review(args, safe):
     return _show_result(result, args, safe)
 
 
+def read_task_file(path: Path | str) -> str:
+    """Read a task for a command-line entry point without echoing its path or contents."""
+    try:
+        return Path(path).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        raise ValidationError("task must be a readable UTF-8 file") from None
+
+
 def _run(args, safe) -> int:
     initial_code = None
     if args.command == 'demo':
         description = DEMO_TASK
     else:
-        try:
-            description = Path(args.task).read_text(encoding='utf-8-sig')
-        except (OSError, UnicodeError):
-            raise ValidationError('task must be a readable UTF-8 file') from None
+        description = read_task_file(args.task)
         if args.source is not None:
             initial_code = _submission(args.source)
     check_input(description, os.environ.get('SE02_API_KEY'), 'task')

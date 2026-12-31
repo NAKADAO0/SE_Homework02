@@ -6,7 +6,7 @@ import socket
 import ssl
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, OpenerDirector, Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from se02 import __version__
 from se02.config import Settings
