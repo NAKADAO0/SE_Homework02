@@ -255,6 +255,9 @@ dialog::backdrop { background:#0f272c50; }
 #case-count { color:var(--deep); background:var(--soft); border-radius:5px; padding:1px 5px;
   max-width:134px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #case-hint { margin-top:7px; }
+.case-syntax { font-size:13px; margin-top:8px; line-height:1.75; overflow-wrap:anywhere; }
+.case-syntax summary { cursor:pointer; font-weight:600; }
+.case-syntax p { margin:6px 0; }
 #open-cases[aria-expanded="true"] { border-color:var(--accent); color:var(--deep); }
 #behavior-status { white-space:nowrap; }
 .test-result dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:5px 13px;

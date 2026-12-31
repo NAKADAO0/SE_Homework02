@@ -8,6 +8,7 @@ import sys
 from uuid import uuid4
 
 from se02 import __version__
+from se02.acceptance import evaluate
 from se02.acceptance.suite import MAX_BYTES
 from se02.application import DEMO_TASK, build_http_provider, check_input, parse_acceptance
 from se02.config import load_config
@@ -54,6 +55,13 @@ def parser() -> CliParser:
         sub.add_argument('--output-dir')
         sub.add_argument('--json', action='store_true')
         sub.add_argument('--quiet', action='store_true', help='suppress progress on stderr')
+    check = commands.add_parser("check", help="check a Python function locally, without a model",
+                                description="Check one pure function using integers, flat lists, branches, "
+                                            "bounded loops and comprehensions. No imports, recursion, I/O or "
+                                            "external functions. See docs/BEHAVIOR.md for limits.")
+    check.add_argument("--source", type=Path, required=True, help="a UTF-8 Python file")
+    check.add_argument("--acceptance", type=Path, required=True, help="JSON inputs and expected results")
+    check.add_argument("--json", action="store_true")
     compare = commands.add_parser("compare", help="compare offline repair limits 0, 1 and 2 in parallel")
     compare.add_argument("--scenario", choices=SCENARIOS, default="repair_pass")
     compare.add_argument("--with-analyst", action="store_true")
@@ -180,6 +188,30 @@ def _load_graph(path: Path) -> FlowGraph:
         raise ValidationError("Expected a valid designer JSON document of at most 32 KiB") from None
 
 
+def _load_cases(path, secret):
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise ValidationError("验收文件不能超过 16 KiB。")
+    return parse_acceptance(raw.decode("utf-8-sig"), secret)
+
+
+def _check(args, safe):
+    suite = _load_cases(args.acceptance, os.environ.get("SE02_API_KEY"))
+    results = evaluate(_submission(args.source).source, suite)
+    passed = sum(row.status == "passed" for row in results)
+    if args.json:
+        details = [dict(case_id=row.case_id, status=row.status, reason=row.reason) for row in results]
+        _print_json(dict(passed=passed, total=len(results), results=details), safe)
+    else:
+        print(f"本机功能验收通过 {passed}/{len(results)}")
+        for row in results:
+            print(safe(f"{row.case_id} · {row.status} · {row.reason}"))
+        if any(row.status == "blocked" for row in results):
+            print("检查函数名、语法和资源上限。可用普通循环代替复杂调用，详见 docs/BEHAVIOR.md。")
+    return 0 if passed == len(results) else 3
+
+
 def _run(args, safe) -> int:
     initial_code = None
     if args.command == 'demo':
@@ -209,13 +241,7 @@ def _run(args, safe) -> int:
     if args.command == "run" and args.change:
         change = read_task_file(args.change)
         check_input(change, config.api_key, "change")
-    suite = None
-    if args.acceptance:
-        with args.acceptance.open("rb") as stream:
-            raw = stream.read(MAX_BYTES + 1)
-        if len(raw) > MAX_BYTES:
-            raise ValidationError("验收文件不能超过 16 KiB。")
-        suite = parse_acceptance(raw.decode("utf-8-sig"), config.api_key or os.environ.get("SE02_API_KEY"))
+    suite = _load_cases(args.acceptance, config.api_key or os.environ.get("SE02_API_KEY")) if args.acceptance else None
     result = Workflow(provider, root=config.output_dir, on_event=progress, review_checks=checks).run(
         task, plan, initial_code=initial_code, change_request=change, acceptance=suite)
     return _show_result(result, args, safe)
@@ -284,6 +310,8 @@ def main(argv=None) -> int:
         return rendered.replace(secret, '[REDACTED]') if secret else rendered
 
     try:
+        if args.command == "check":
+            return _check(args, safe)
         if args.command == "compare":
             return _compare(args, safe)
         if args.command == "resume":

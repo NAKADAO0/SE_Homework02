@@ -27,7 +27,15 @@ class _RoleAgent:
         self.provider = provider
 
     def _prompt(self, context: AgentInput) -> str:
-        return self.system_prompt + (self.criteria_prompt if context.criteria else "")
+        prompt = self.system_prompt + (self.criteria_prompt if context.criteria else "")
+        if context.bounded_python and self.role in ("coder", "fixer"):
+            prompt += (
+                " Bounded Python checks are enabled. Write just one ordinary pure function with positional "
+                "parameters. Use simple loops, conditionals, integer arithmetic, indexing and flat lists. "
+                "Avoid imports, recursion, generators with yield, lambdas, decorators, I/O, arbitrary "
+                "attributes and extra entry points. Do not hard-code examples or claim check results."
+            )
+        return prompt
 
     def run(self, agent_input: AgentInput):
         if not isinstance(agent_input, AgentInput):

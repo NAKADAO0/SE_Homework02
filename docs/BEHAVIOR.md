@@ -35,11 +35,25 @@ python -m se02 inspect $r.run_dir --show-cases
 - 支持 1 到 24 例，文件上限为 16 KiB。用例 ID 长度为 1 到 40，限英文字母、数字、下划线和连字符，同一文件内必须唯一。
 - 更多示例包括[求和](../examples/acceptance/sum.json)、[最大值取首次](../examples/acceptance/peak_first.json)、[最大值取末次](../examples/acceptance/peak_last.json)、[保序去重](../examples/acceptance/distinct.json)、[另一种去重接口](../examples/acceptance/unique.json)和[括号配对](../examples/acceptance/brackets.json)。期望值应按最终需求编写。
 
+## 先在本机检查源码
+
+```powershell
+python -m se02 check --source draft.py --acceptance examples/acceptance/sum.json
+```
+
+这个命令不访问模型，也不创建工作流记录。加 `--json` 可读取用例 ID、状态和原因。全部通过返回 0，存在失败或受阻用例返回 3。在线任务启用本机验收后，编码和修复角色会提前收到关于函数结构和语法的约束。独立用例仍只在本机求值。
+
 ## 支持的 Python 范围
 
 [受限解释器](../src/se02/acceptance/interpreter.py)只接受一个同名的普通函数，允许文件说明字符串。函数可使用赋值、分支、`for` 和 `while` 循环、跳出和继续、比较、整数四则中的加减乘与整除、取余、索引、切片、列表、集合和字典的基本操作。常用内置函数包括 `sum`、`range`、`len`、`min`、`max`、`sorted`，循环支持 `enumerate` 和 `reversed`。完整操作见[语法检查](../src/se02/acceptance/syntax.py)与[值操作](../src/se02/acceptance/values.py)。
 
-不会加载提交的模块、执行字节码或调用用户定义的外部函数。导入、装饰器、递归、文件读写、任意属性访问、生成器和推导式等超出支持范围。源码最多 16 KiB，语法树最多 750 个节点，单条语句的嵌套上限 40，每例最多 10,000 步，单个结果的 JSON 文本最多 4 KiB。超出范围的正确程序也可能需要人工核验。
+不会加载提交的模块、执行字节码或调用用户定义的外部函数。导入、装饰器、递归、文件读写、任意属性访问、独立生成器对象和 `yield` 等超出支持范围。源码最多 16 KiB，语法树最多 750 个节点，单条语句的嵌套上限 40，每例最多 10,000 步，单个结果的 JSON 文本最多 4 KiB。超出范围的正确程序也可能需要人工核验。
+
+### 等价写法与限制
+
+`sum(values)`、`sum([x for x in values])` 和 `sum(x for x in values)` 均可对整数列表求和。支持带条件的列表、集合和字典推导式。生成器表达式必须作为 `sum`、`min`、`max`、`any`、`all`、`sorted`、`set` 或 `list` 的唯一实参，`any` 和 `all` 会短路。各次推导共享该用例的步数预算，最多产出 256 项，元素必须为标量。旧的 `bounded-python-v1` 记录按原语法范围复核。
+
+若使用 `sum(map(abs, values))` 等包含外部可调用对象的写法，可以改成 `sum(abs(x) for x in values)` 或用普通循环累加。若任务要求第三方库或多函数协作，请保留原始设计并单独验证这些行为。
 
 ## 结果和处理
 

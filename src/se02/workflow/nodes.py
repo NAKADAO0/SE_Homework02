@@ -40,6 +40,8 @@ class NodeRunner:
         if self.criteria is not None:
             self.journal.send("analyst", role, "criteria", self.journal.criteria_ref)
             context = replace(context, criteria=self.criteria)
+        if self.suite is not None and role in ("coder", "fixer"):
+            context = replace(context, bounded_python=True)
         self.journal.start(version, repair_count=repair_count)
         if self.journal.node in self.reused:
             output = self.reused[self.journal.node]

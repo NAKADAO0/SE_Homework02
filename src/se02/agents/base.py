@@ -1,6 +1,6 @@
 """Agent input, extension protocol, and validation shared with the scheduler."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from se02.domain import AcceptancePlan, CodeArtifact, FixResult, ReviewReport, Role, Task, ValidationError
@@ -14,6 +14,7 @@ class AgentInput(Contract):
     code: CodeArtifact | None = None
     review: ReviewReport | None = None
     criteria: AcceptancePlan | None = None
+    bounded_python: bool = field(default=False, metadata={"omit_default": True})
 
 
 AgentOutput = AcceptancePlan | CodeArtifact | ReviewReport | FixResult

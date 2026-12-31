@@ -29,7 +29,7 @@ class Evidence(Contract):
                 engine="bounded-python-v2") -> "Evidence":
         reviewer.validate_for(code)
         return cls(reviewer=reviewer, source_sha256=sha256(code.source.encode("utf-8")).hexdigest(),
-                   suite_sha256=suite.digest(), results=evaluate(code.source, suite), engine=engine)
+                   suite_sha256=suite.digest(), results=evaluate(code.source, suite, engine=engine), engine=engine)
 
     @property
     def passed(self) -> int:

@@ -111,6 +111,12 @@
             <textarea id="case-spec" rows="5" spellcheck="false" aria-describedby="case-hint"
               placeholder='{"function":"total","cases":[{"id":"empty","args":[[]],"expected":0}]}'></textarea>
             <p id="case-hint">最多 24 例，16 KiB。只对支持的纯函数逐步求值。用例保存在本机，失败时仅将类别与数量交给修复角色。留空时只做审查。</p>
+            <details class="case-syntax">
+              <summary>支持哪些 Python 写法？</summary>
+              <p>一个同名纯函数，最多四个位置参数。支持整数、字符串、一维列表、分支、循环、索引、切片和推导式。列表最多 256 项，每例最多 10,000 步。</p>
+              <p>例如 <code>sum(xs)</code>、<code>sum([x for x in xs])</code> 与 <code>sum(x for x in xs)</code> 均可验收。生成器表达式需由支持的内置函数直接消费。</p>
+              <p>禁止导入、递归、文件读写和外部函数。遇到受阻提示，可用循环和基本运算改写，再核对返回值。</p>
+            </details>
           </section>
           <div id="applied-flow" hidden>
             <strong>画布流程</strong><span id="plan-info"></span>
