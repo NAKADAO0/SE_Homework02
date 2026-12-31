@@ -7,7 +7,7 @@ import time
 from urllib.parse import urlsplit
 from se02 import __version__
 from .manager import ApiError, ID, JobManager
-from se02.projects.example import sample
+from se02.projects.example import DEMO_TASK, sample
 
 # A 32 KiB source file can grow sixfold through JSON escaping.
 MAX_BODY = 256 * 1024
@@ -82,7 +82,7 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
         def _project_get(self, path):
             jobs = manager.projects
             if path == "/api/projects":
-                self._json(200, jobs.history())
+                self._json(200, jobs.history() | {"sample_task": DEMO_TASK})
                 return
             if path == "/api/projects/sample.zip":
                 self._send(200, sample(), "application/zip", filename="shop.zip")
@@ -172,6 +172,9 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
                         "/": ("index.html", "text/html; charset=utf-8"),
                         "/index.html": ("index.html", "text/html; charset=utf-8"),
                         "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+                        "/project": ("project.html", "text/html; charset=utf-8"),
+                        "/project.js": ("project.js", "text/javascript; charset=utf-8"),
+                        "/project.css": ("project.css", "text/css; charset=utf-8"),
                         "/designer.css": ("designer.css", "text/css; charset=utf-8"),
                         "/parallel.js": ("parallel.js", "text/javascript; charset=utf-8"),
                         "/acceptance.js": ("acceptance.js", "text/javascript; charset=utf-8"),

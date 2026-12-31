@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FlowReview · 项目修改</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/project.css">
+  <script defer src="/project.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="wrap bar-inner">
+      <a class="brand" href="/" aria-label="FlowReview 单文件工作台">
+        <svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true">
+          <rect x="1" y="1" width="38" height="38" rx="11" fill="#133b3a"/>
+          <path d="M12 12v15m0-7h10q6 0 6-6v-2" stroke="#92efd4" stroke-width="2.3" fill="none"/>
+          <g fill="#e1fff7"><circle cx="12" cy="12" r="3.3"/><circle cx="12" cy="28" r="3.3"/><circle cx="28" cy="12" r="3.3"/></g>
+        </svg>
+        <strong>FlowReview</strong>
+      </a>
+      <span class="divider"></span>
+      <a class="back" href="/">单文件工作台</a>
+      <span class="connection"><i></i><span id="project-model">正在连接</span></span>
+      <button id="open-projects" class="light">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2"/></svg>
+        项目记录 <span id="history-count">0</span>
+      </button>
+    </div>
+  </header>
+  <main class="wrap">
+    <p id="project-error" role="alert" hidden></p>
+    <section id="project-intake" aria-labelledby="project-title">
+      <div class="row heading">
+        <div><h1 id="project-title">跨文件修改</h1>
+          <p>上传项目、选择文件，再让多个 Agent 协作完成修改与复审。</p></div>
+        <div class="buttons">
+          <a class="text-link" href="/api/projects/sample.zip" download="shop.zip">下载样例 ZIP</a>
+          <button type="button" class="light" id="project-demo">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8Z"/></svg>运行离线样例
+          </button>
+        </div>
+      </div>
+      <form class="card" id="project-form">
+        <div class="compose-grid">
+          <div class="upload-area">
+            <input id="project-file" type="file" accept=".zip,application/zip" hidden>
+            <button type="button" id="choose-project" aria-describedby="upload-note">
+              <svg width="66" height="58" viewBox="0 0 66 58" aria-hidden="true">
+                <path d="M4 13a5 5 0 0 1 5-5h17l6 7h24a5 5 0 0 1 5 5v25a6 6 0 0 1-6 6H10a6 6 0 0 1-6-6Z" fill="#bde6d9"/>
+                <rect x="14" y="4" width="38" height="40" rx="5" fill="#fff" stroke="#78bca9"/>
+                <path d="M21 13h16m-16 6h21" stroke="#96cdbb" stroke-width="2.5" stroke-linecap="round"/>
+                <path d="M5 26h56l-4 22a5 5 0 0 1-5 4H14a5 5 0 0 1-5-4Z" fill="#147963"/>
+                <path d="M33 45V33m-5 5 5-5 5 5" stroke="#fff" stroke-width="2.3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <strong id="project-name">拖入项目 ZIP 或点击选择</strong>
+              <span id="upload-note">最大 20 MiB · 解压后 64 MiB · 2000 个条目</span>
+            </button>
+            <button type="button" class="plain" id="load-example">载入运费规则样例</button>
+          </div>
+          <div class="request-area">
+            <label for="project-task">修改目标</label>
+            <textarea id="project-task" maxlength="6000" rows="4" placeholder="例如，给订单函数增加会员参数，同步修改运费计算、调用方和测试。保留现有调用方式。"></textarea>
+            <details id="add-files">
+              <summary>指定可新增的文件（可选）</summary>
+              <label for="new-paths">每行一个相对路径，使用 / 分隔目录，并保留 ZIP 内的顶层文件夹。</label>
+              <textarea id="new-paths" rows="2" maxlength="6000" placeholder="shop/tests/test_shipping.py"></textarea>
+            </details>
+            <div class="request-actions">
+              <label for="project-limit">最多返工</label>
+              <select id="project-limit">
+                <option value="0">0 次</option><option value="1" selected>1 次</option><option value="2">2 次</option>
+              </select>
+              <button id="project-submit" class="primary" type="submit" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 4 13 8-13 8Z" fill="currentColor" stroke="none"/></svg>
+                开始协作
+              </button>
+            </div>
+          </div>
+        </div>
+        <p id="send-notice" class="notice" role="status">预览只在本机进行。开始协作后，所选文件和需求会发送给已配置的模型。</p>
+      </form>
+      <section id="scope" class="card" aria-labelledby="scope-title" hidden>
+        <div class="scope-head">
+          <div><h2 id="scope-title">选择修改范围</h2><p id="scope-summary" role="status"></p></div>
+          <div class="buttons">
+            <input type="search" id="file-filter" placeholder="搜索路径" aria-label="搜索项目文件">
+            <button type="button" class="light" id="select-code">按上限选源码</button>
+            <button type="button" class="plain" id="clear-files">清空</button>
+          </div>
+        </div>
+        <div id="scope-files" role="group" aria-label="可选文件"></div>
+        <p class="notice">单个文本文件最多 64 KiB，所选内容合计 128 KiB，最多 48 个文件。未选文件、图片和本地配置随完整项目保留。提交前请自行排除敏感信息。</p>
+      </section>
+      <section aria-labelledby="role-title" id="intro-steps">
+        <h2 id="role-title">Agent 如何协作</h2>
+        <ol class="role-grid">
+          <li><b>01</b><div><strong>需求分析</strong><p>梳理依赖，列出修改计划</p></div></li>
+          <li><b>02</b><div><strong>跨文件编码</strong><p>对同一份项目应用整批修改</p></div></li>
+          <li><b>03</b><div><strong>集成复审</strong><p>核对接口、调用方与需求</p></div></li>
+          <li><b>04</b><div><strong>按需修复</strong><p>发现问题时返工并重新审查</p></div></li>
+        </ol>
+      </section>
+    </section>
+    <section id="project-result" aria-labelledby="result-name" hidden>
+      <div class="row heading">
+        <div class="result-name"><div class="buttons">
+          <h1 id="result-name"></h1><span id="project-status" role="status"></span>
+        </div><p id="result-count"></p></div>
+        <div class="buttons">
+          <button class="light" id="project-new">新建任务</button>
+          <button class="primary" id="project-download" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+            下载完整项目
+          </button>
+        </div>
+      </div>
+      <section class="card result-card">
+        <div class="result-note"><strong id="project-summary"></strong>
+          <button class="plain" id="toggle-steps" aria-expanded="false" aria-controls="step-details">协作详情</button>
+        </div>
+        <ol id="project-steps" aria-label="项目执行步骤"></ol>
+        <div id="step-details" hidden></div>
+      </section>
+      <section class="review-grid" id="project-review" hidden>
+        <aside class="card file-panel">
+          <div class="row"><h2>文件变更</h2><span id="change-count"></span></div>
+          <div id="changes-list" aria-label="修改清单"></div>
+          <p class="notice" id="unchanged-note"></p>
+        </aside>
+        <div class="card diff-panel">
+          <div class="diff-head">
+            <div><h2 id="diff-path"></h2><p id="diff-reason"></p></div>
+            <div class="buttons">
+              <button id="prev-change" class="light" aria-label="上一个文件">←</button>
+              <span id="file-position"></span>
+              <button id="next-change" class="light" aria-label="下一个文件">→</button>
+            </div>
+          </div>
+          <div class="row diff-controls">
+            <div class="switch" aria-label="文件视图" role="group">
+              <button data-diff="diff" aria-pressed="true">差异</button>
+              <button data-diff="before" aria-pressed="false">修改前</button>
+              <button data-diff="after" aria-pressed="false">修改后</button>
+            </div>
+            <span id="line-count"></span>
+          </div>
+          <div id="diff-code" role="region" aria-label="文件内容" tabindex="0"></div>
+        </div>
+      </section>
+      <p class="notice result-foot" id="review-note"></p>
+      <button id="project-retry" class="light" hidden>调整范围或目标</button>
+    </section>
+    <footer><span>FlowReview</span><span>项目保存在本机，可在项目记录中移除</span></footer>
+  </main>
+  <dialog id="project-history" aria-labelledby="records-title">
+    <div class="row"><h2 id="records-title">项目记录</h2><button class="plain" id="close-projects">关闭</button></div>
+    <div id="record-list"></div>
+    <p id="record-error" role="alert"></p>
+  </dialog>
+</body>
+</html>

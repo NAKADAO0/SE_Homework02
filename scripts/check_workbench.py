@@ -15,8 +15,9 @@ from se02.web.server import make_server
 
 
 @contextmanager
-def local_server(root, *, upload):
-    factory = (lambda: MockProvider("repair_pass")) if upload else None
+def local_server(root, *, upload, factory=None):
+    if upload:
+        factory = lambda: MockProvider("repair_pass")
     manager = JobManager(root=root, provider_factory=factory)
     server = make_server("127.0.0.1", 0, manager)
     worker = threading.Thread(target=server.serve_forever, daemon=True)
@@ -467,6 +468,81 @@ def check_parallel(page, url):
     expect(page.locator("#download")).to_be_enabled()
 
 
+def check_project(browser):
+    from se02.projects.example import DEMO_TASK, ExampleProvider, sample
+
+    errors = []
+    with tempfile.TemporaryDirectory() as work, local_server(work, upload=False, factory=ExampleProvider) as url:
+        page = browser.new_page(viewport={"width": 1360, "height": 920}, locale="zh-CN")
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(url + "/")
+                   else route.abort())
+        try:
+            page.goto(url)
+            page.locator("#use-project").click()
+            expect(page.locator("#project-submit")).to_be_disabled()
+            page.locator("#load-example").click()
+            expect(page.locator("#scope-files input:checked")).to_have_count(3)
+            assert "null" not in page.locator("#send-notice").inner_text()
+            expect(page.locator("#project-task")).to_have_value(DEMO_TASK)
+            page.locator("#file-filter").fill("swatch")
+            expect(page.locator("#scope-files input")).to_be_disabled()
+            page.locator("#file-filter").fill("")
+            page.locator("#clear-files").click()
+            expect(page.locator("#project-submit")).to_be_disabled()
+            page.locator("#select-code").click()
+            expect(page.locator("#project-submit")).to_be_enabled()
+            page.locator("#project-demo").click()
+            expect(page.locator("#project-status")).to_have_text("复审通过")
+            expect(page.locator("#changes-list button")).to_have_count(3)
+            expect(page.locator("#project-steps")).to_contain_text("修复")
+            page.locator("#next-change").click()
+            expect(page.locator("#diff-path")).to_contain_text("shop/order.py")
+            expect(page.locator("#diff-code")).to_contain_text("member=member")
+            page.locator('[data-diff="before"]').click()
+            expect(page.locator("#diff-code")).not_to_contain_text("member=member")
+            page.locator('[data-diff="after"]').click()
+            expect(page.locator("#diff-code")).to_contain_text("member=member")
+            page.locator("#prev-change").click()
+            page.locator("#changes-list button").last.click()
+            expect(page.locator("#diff-path")).to_contain_text("tests/test_order.py")
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            page.reload()
+            expect(page.locator("#project-status")).to_have_text("复审通过")
+            with page.expect_download() as downloaded:
+                page.locator("#project-download").click()
+            from zipfile import ZipFile
+            with ZipFile(downloaded.value.path()) as output:
+                assert b"member=member" in output.read("shop/order.py")
+                assert output.read("assets/swatch.bin") == bytes((0, 68, 122, 240, 255))
+            page.locator("#project-new").click()
+            upload = page.locator("#project-file")
+            upload.set_input_files(dict(name="bad.zip", mimeType="application/zip", buffer=b"broken"))
+            expect(page.locator("#project-error")).to_be_visible()
+            upload.set_input_files(dict(name="shop.zip", mimeType="application/zip", buffer=sample()))
+            expect(page.locator("#scope-files input:checked")).to_have_count(3)
+            page.locator("#project-task").fill(DEMO_TASK)
+            page.locator("#project-limit").select_option("0")
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            page.locator("#project-submit").click()
+            expect(page.locator("#project-status")).to_have_text("待人工处理")
+            expect(page.locator("#project-download")).to_be_disabled()
+            page.locator("#open-projects").click()
+            expect(page.locator("#project-history .open-record")).to_have_count(2)
+            page.locator("#project-history .open-record").last.click()
+            expect(page.locator("#project-download")).to_be_enabled()
+            page.locator("#open-projects").click()
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.locator("#project-history .record-row").last.locator(".plain").click()
+            expect(page.locator("#project-history .open-record")).to_have_count(1)
+            page.locator("#close-projects").click()
+            expect(page.locator("#project-intake")).to_be_visible()
+            assert not errors, errors
+        finally:
+            page.close()
+
+
 def run(browser, upload):
     errors = []
     with tempfile.TemporaryDirectory() as work, local_server(work, upload=upload) as url:
@@ -504,6 +580,7 @@ if __name__ == "__main__":
         try:
             run(browser, upload=False)
             run(browser, upload=True)
+            check_project(browser)
             print("Offline scenarios, versioned downloads, history and upload checks passed.")
         finally:
             browser.close()
