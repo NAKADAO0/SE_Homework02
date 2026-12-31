@@ -1,13 +1,15 @@
-"""Sequential orchestration with explicit persistence and bounded repair rounds."""
+"""Bounded orchestration with concurrent read-only reviews and a single journal writer."""
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 
 from se02.acceptance import Suite
-from se02.agents import Agent, AgentOutput, CodingAgent, RepairAgent, RequirementsAgent, ReviewAgent
+from se02.agents import (Agent, AgentOutput, CodingAgent, RepairAgent, RequirementsAgent,
+                         ReviewAgent, ReviewExtension, ReviewRegistry)
 from se02.domain import CodeArtifact, ExecutionEvent, ReviewReport, Role, Task, ValidationError
 from se02.domain.graph import Choice, Route
+from se02.domain.parallel import ReviewPanel
 from se02.domain.plan import RunPlan
 from se02.providers import Provider
 from se02.storage import ArtifactStore
@@ -21,7 +23,8 @@ class Workflow:
     """Reusable composition root; mutable state belongs to each run, not this object."""
 
     def __init__(self, provider: Provider, *, root: str | Path = "runs",
-                 agents: Mapping[Role, Agent] | None = None,
+                 agents: Mapping[str, Agent | ReviewExtension] | None = None,
+                 registry: ReviewRegistry | None = None,
                  on_event: Callable[[ExecutionEvent], None] | None = None,
                  review_checks: Sequence[ReviewCheck] = (),
                  decide: Callable[[ReviewReport, CodeArtifact], Choice] | None = None):
@@ -41,14 +44,20 @@ class Workflow:
             "reviewer": ReviewAgent(provider),
             "fixer": RepairAgent(provider),
         }
+        extensions = {}
         if agents is not None:
             if not isinstance(agents, Mapping):
                 raise ValidationError("agents must be a role-to-agent mapping")
             for role, agent in agents.items():
-                if (role not in self.agents or getattr(agent, "role", None) != role
-                        or not callable(getattr(agent, "run", None))):
-                    raise ValidationError("registered agent must implement run and match a known role")
+                if role not in self.agents:
+                    extensions[role] = agent
+                    continue
+                if getattr(agent, "role", None) != role or not callable(getattr(agent, "run", None)):
+                    raise ValidationError("Registered agent must implement run and match its role")
                 self.agents[role] = agent
+        if registry is not None and (extensions or not isinstance(registry, ReviewRegistry)):
+            raise ValidationError("Provide review extensions either through agents or a ReviewRegistry")
+        self.registry = registry if registry is not None else ReviewRegistry(extensions)
         self.agents["reviewer"] = with_review_checks(self.agents["reviewer"], review_checks)
         # Expose only stable check categories, never callable reprs or local paths.
         self._checks = tuple("python_syntax" if check is check_python_syntax else "custom"
@@ -68,6 +77,7 @@ class Workflow:
             raise ValidationError("acceptance must be a Suite")
         plan = RunPlan(entry="upload" if initial_code is not None else "task",
                        max_repairs=config.max_repairs, review_checks=self._checks,
+                       parallel_agents=self.registry.select(config.parallel_agents),
                        suite_sha256=acceptance.digest() if acceptance else None,
                        acceptance_engine="bounded-python-v2" if acceptance else "bounded-python-v1",
                        with_analyst=config.with_analyst, graph=config.graph, amended=change_request is not None)
@@ -89,16 +99,20 @@ class Workflow:
         original = previous.versions[0] if plan.entry == "upload" else None
         routes = {event.node: event.decision for event in previous.events if event.phase == "route"}
         return self._execute(previous.task, plan, original, resumed_from=previous.state.run_id, reused=reused,
-                             updated_task=previous.updated_task, routes=routes, suite=previous.suite)
+                             updated_task=previous.updated_task, routes=routes, suite=previous.suite,
+                             prior_panels=previous.panels)
 
     def _execute(self, task: Task, plan: RunPlan, initial_code: CodeArtifact | None, *,
                  resumed_from: str | None = None, reused: Mapping[str, AgentOutput] | None = None,
                  updated_task: Task | None = None, routes: Mapping[str, Route] | None = None,
-                 suite: Suite | None = None) -> RunResult:
+                 suite: Suite | None = None, prior_panels: tuple[ReviewPanel, ...] = ()) -> RunResult:
+        if self.registry.select(tuple(s.role for s in plan.parallel_agents)) != plan.parallel_agents:
+            raise ValidationError("Parallel review registration has changed since the checkpoint")
         # Creation errors propagate. No run exists yet to receive a failed snapshot.
         journal = RunJournal(ArtifactStore.create(self.root), self.on_event)
         runner = NodeRunner(task, dict(self.agents), journal, reused=reused or {}, suite=suite,
-                            acceptance_engine=plan.acceptance_engine)
+                            acceptance_engine=plan.acceptance_engine, registry=self.registry,
+                            specs=plan.parallel_agents, prior_panels=prior_panels)
         try:
             journal.prepare(task, plan, resumed_from=resumed_from, reused_nodes=tuple(runner.reused),
                             updated_task=updated_task, suite=suite)
@@ -109,10 +123,10 @@ class Workflow:
                         journal.task_ref = journal.updated_ref
                     runner = runner.analyze()
                 else:
-                    code = runner.initial(initial_code)
+                    initial = code = runner.initial(initial_code)
             previous = prior_evidence = None
             for step in plan.rounds():
-                report, evidence = runner.review(step, code)
+                report, evidence = runner.review(step, code, initial)
                 action = step.decide(report)
                 if plan.graph:
                     routing = dict(behavior_failed=bool(evidence and evidence.status != "passed"),

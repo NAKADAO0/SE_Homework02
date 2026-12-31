@@ -26,10 +26,14 @@ class Evidence(Contract):
 
     @classmethod
     def collect(cls, code: CodeArtifact, suite: Suite, reviewer: ReviewReport, *,
-                engine="bounded-python-v2") -> "Evidence":
+                engine="bounded-python-v2", results: tuple[CaseResult, ...] | None = None) -> "Evidence":
         reviewer.validate_for(code)
+        if results is None:
+            results = evaluate(code.source, suite, engine=engine)
+        if not results or [r.case_id for r in results] != [c["id"] for c in suite.to_dict()["cases"]]:
+            raise ValueError("Functional results do not cover the frozen suite")
         return cls(reviewer=reviewer, source_sha256=sha256(code.source.encode("utf-8")).hexdigest(),
-                   suite_sha256=suite.digest(), results=evaluate(code.source, suite, engine=engine), engine=engine)
+                   suite_sha256=suite.digest(), results=results, engine=engine)
 
     @property
     def passed(self) -> int:

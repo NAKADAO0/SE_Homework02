@@ -39,7 +39,10 @@ def load_recovery(directory: str | Path, *, credential: str | None,
             available[initial] = code
         else:
             available[f"repair_{code.version - 1}"] = record.fixes[code.version - 2]
-    original = tuple(check.reviewer for check in record.evidence) or record.reviews
+    for panel in record.panels:
+        _check_data(panel.to_dict(), credential)
+    original = (tuple(panel.reviewer for panel in record.panels)
+                or tuple(check.reviewer for check in record.evidence) or record.reviews)
     for report in original:
         available[f"review_{report.artifact_version - 1}"] = report
 

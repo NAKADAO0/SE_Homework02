@@ -9,6 +9,7 @@ from se02 import __version__
 from se02.domain.graph import MESSAGES, Route
 from se02.domain.plan import RunMetadata, RunPlan
 from se02.acceptance.evidence import Evidence, Suite
+from se02.domain.parallel import ReviewPanel
 from se02.domain import (AcceptancePlan, CodeArtifact, ExecutionEvent, FixResult, Message, ReviewReport,
                          RunState, Task, ValidationError)
 from se02.providers.telemetry import ProviderAttempt
@@ -106,9 +107,11 @@ class RunJournal:
         self._artifacts.extend((self.code_ref, f"code/v{code.version}.json"))
 
     def save_review(self, report: ReviewReport, code: CodeArtifact, index: int, *,
-                    evidence: Evidence | None = None) -> None:
+                    evidence: Evidence | None = None, panel: ReviewPanel | None = None) -> None:
         if evidence is not None:
             self._artifacts.append(self.store.save_evidence(evidence))
+        if panel is not None:
+            self._artifacts.append(self.store.save_panel(panel))
         self.review_ref = self.store.save_review(report, code, review_index=index)
         self._artifacts.append(self.review_ref)
         self.send("reviewer", "workflow", "review", self.review_ref)
