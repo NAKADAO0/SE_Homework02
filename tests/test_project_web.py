@@ -122,6 +122,40 @@ class ProjectJobsTests(unittest.TestCase):
                 manager.projects.download(job)
             self.assertEqual(self.manager().projects.snapshot(job)["status"], "failed")
 
+    def test_discard_checks_unexpected_files_before_removing_anything(self):
+        manager = self.manager()
+        job = manager.submit_project({"example": True})["id"]
+        manager.close()
+        folder = self.root / "projects" / job
+        extra = folder / "notes.txt"
+        extra.write_text("locally added", encoding="utf-8")
+        with self.assertRaises(ApiError) as caught:
+            manager.projects.discard(job)
+        self.assertEqual(caught.exception.status, 409)
+        self.assertEqual(extra.read_text(encoding="utf-8"), "locally added")
+        self.assertTrue(manager.projects.download(job))
+        extra.unlink()
+        self.assertEqual(manager.projects.discard(job), {"discarded": True})
+
+    def test_preview_and_diff_verify_the_download_without_loading_it_into_memory(self):
+        from unittest.mock import patch
+        from se02.web import project_store
+
+        manager = self.manager()
+        job = manager.submit_project({"example": True})["id"]
+        manager.close()
+        with patch.object(project_store, "_read", wraps=project_store._read) as read:
+            self.assertEqual(manager.projects.snapshot(job)["status"], "succeeded")
+            self.assertEqual(manager.projects.diff(job, 0)["path"], DEMO_FILES[0])
+            self.assertNotIn("project.zip", [call.args[0].name for call in read.call_args_list])
+        package = self.root / "projects" / job / "project.zip"
+        data = bytearray(package.read_bytes())
+        data[-1] ^= 1
+        package.write_bytes(data)
+        self.assertEqual(manager.projects.snapshot(job)["status"], "failed")
+        with self.assertRaises(ApiError):
+            manager.projects.diff(job, 0)
+
     def test_model_failure_does_not_echo_details_or_allow_download(self):
         class Broken:
             def complete(self, request):

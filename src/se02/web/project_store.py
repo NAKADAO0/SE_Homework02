@@ -1,6 +1,7 @@
 """Local project records. Only fixed artifact names live under a generated job id."""
 
 from copy import deepcopy
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -36,10 +37,31 @@ def _safe_entry(path: Path):
 def _read(path, limit, checksum=None):
     _safe_entry(path)
     with path.open("rb") as f:
-        data = f.read(limit + 1)
-    if len(data) > limit or (checksum is not None and digest(data) != checksum):
+        size = os.fstat(f.fileno()).st_size
+        if size > limit:
+            raise ApiError(409, _UNAVAILABLE)
+        data = f.read(size + 1)
+    if len(data) != size or (checksum is not None and digest(data) != checksum):
         raise ApiError(409, _UNAVAILABLE)
     return data
+
+
+def _check_download(path, size, checksum):
+    """Stream file verification for status and diff requests."""
+    _safe_entry(path)
+    if type(size) is not int or not 0 < size <= 2 * MAX_TOTAL:
+        raise ApiError(409, _UNAVAILABLE)
+    hashed = sha256()
+    remaining = size
+    with path.open("rb") as stream:
+        while remaining:
+            piece = stream.read(min(remaining, 256 * 1024))
+            if not piece:
+                raise ApiError(409, _UNAVAILABLE)
+            remaining -= len(piece)
+            hashed.update(piece)
+        if stream.read(1) or hashed.hexdigest() != checksum:
+            raise ApiError(409, _UNAVAILABLE)
 
 
 class ProjectStore:
@@ -124,7 +146,7 @@ class ProjectStore:
             rows = [{k: row[k] for k in keys} for row in self.records.values()]
         return {"projects": sorted(rows, key=lambda x: x["created_at"], reverse=True)}
 
-    def _verified(self, ident):
+    def _verified(self, ident, *, with_package=False):
         if not isinstance(ident, str) or ident not in self.records:
             raise ApiError(404, "项目记录不存在。")
         row = deepcopy(self.records[ident])
@@ -143,7 +165,12 @@ class ProjectStore:
                     if (not details or final["role"] != "reviewer" or final["model_verdict"] != "pass"
                             or final["status"] != "pass" or final["local"]):
                         raise ValueError
-                    package = _read(folder / "project.zip", 2 * MAX_TOTAL, row["download_sha256"])
+                    if with_package:
+                        package = _read(folder / "project.zip", 2 * MAX_TOTAL, row["download_sha256"])
+                        if len(package) != row["download_size"]:
+                            raise ValueError
+                    else:
+                        _check_download(folder / "project.zip", row["download_size"], row["download_sha256"])
             except (ApiError, OSError, ValueError, TypeError, KeyError, IndexError, RecursionError):
                 row.update(status="failed", summary=_UNAVAILABLE, files=[], download_sha256=None)
                 return row, [], None
@@ -165,7 +192,7 @@ class ProjectStore:
 
     def download(self, ident):
         with self.lock:
-            row, _, package = self._verified(ident)
+            row, _, package = self._verified(ident, with_package=True)
         if row["status"] != "succeeded" or not package:
             raise ApiError(409, "通过复审并完成文件校验后才能下载完整项目。")
         return package
@@ -177,10 +204,14 @@ class ProjectStore:
                 raise ApiError(404, "项目记录不存在。")
             if self.records[ident]["status"] in ("pending", "running"):
                 raise ApiError(409, "正在处理的项目不能移除。")
-            for name in (*_ARTIFACTS, "state.tmp"):
-                _safe_entry(folder / name)
-            for name in (*_ARTIFACTS, "state.tmp"):
-                (folder / name).unlink(missing_ok=True)
-            folder.rmdir()
+            if folder.exists():
+                entries = list(folder.iterdir())
+                for path in entries:
+                    _safe_entry(path)
+                    if path.name not in (*_ARTIFACTS, "state.tmp") or not path.is_file():
+                        raise ApiError(409, "项目目录含其他内容，已取消移除。")
+                for path in entries:
+                    path.unlink()
+                folder.rmdir()
             del self.records[ident]
         return {"discarded": True}
