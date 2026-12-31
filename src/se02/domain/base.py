@@ -90,7 +90,9 @@ def _json(value):
     if isinstance(value, datetime):
         return value.isoformat()
     if is_dataclass(value):
-        return {field.name: _json(getattr(value, field.name)) for field in fields(value)}
+        # Optional workflow extensions keep the JSON shape of existing three-role runs.
+        return {field.name: _json(getattr(value, field.name)) for field in fields(value)
+                if not field.metadata.get("omit_default") or getattr(value, field.name) != field.default}
     if isinstance(value, Mapping):
         return {k: _json(v) for k, v in value.items()}
     if isinstance(value, tuple):

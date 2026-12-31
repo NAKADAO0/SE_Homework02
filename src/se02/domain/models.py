@@ -1,4 +1,4 @@
-"""Version 1 domain models; no filesystem or model SDK dependencies."""
+"""Immutable task, code, review and workflow records."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -6,11 +6,12 @@ from datetime import datetime
 from typing import Literal
 
 from .base import Contract, identifier, relative_ref, text, utc_now
+from .criteria import AcceptancePlan, CaseAssessment
 from .errors import ValidationError
 
 RunStatus = Literal["pending", "running", "succeeded", "failed", "needs_attention"]
 NodeStatus = Literal["pending", "running", "completed", "failed", "skipped"]
-Role = Literal["coder", "reviewer", "fixer"]
+Role = Literal["analyst", "coder", "reviewer", "fixer"]
 
 
 def positive(value: int, name: str):
@@ -68,6 +69,8 @@ class ReviewReport(Contract):
     verdict: Literal["pass", "fail"]
     issues: tuple[ReviewIssue, ...]
     summary: str
+    assessments: tuple[CaseAssessment, ...] = field(default=(), metadata={"omit_default": True})
+    criteria_sha256: str | None = field(default=None, metadata={"omit_default": True})
 
     def validate(self):
         positive(self.artifact_version, "artifact_version")
@@ -79,6 +82,26 @@ class ReviewReport(Contract):
             raise ValidationError("fail verdict requires at least one issue")
         if self.verdict == "pass" and any(i.severity in ("blocker", "major") for i in self.issues):
             raise ValidationError("pass verdict cannot contain blocker/major issues")
+        if len({item.case_id for item in self.assessments}) != len(self.assessments):
+            raise ValidationError("duplicate acceptance assessment")
+        for item in self.assessments:
+            if item.status != "met" and (self.verdict != "fail" or item.issue_id not in ids):
+                raise ValidationError("unmet cases must cite an issue in a failed review")
+
+    def validate_criteria(self, artifact: CodeArtifact, criteria: AcceptancePlan | None) -> None:
+        self.validate_for(artifact)
+        if criteria is None:
+            if self.assessments or self.criteria_sha256 is not None:
+                raise ValidationError("unexpected assessments without an acceptance plan")
+            return
+        if self.criteria_sha256 is not None and criteria.digest() != self.criteria_sha256:
+            raise ValidationError("the review used a different acceptance plan")
+        if {item.case_id for item in self.assessments} != {case.case_id for case in criteria.cases}:
+            raise ValidationError("the review must address every acceptance case exactly once")
+        lines = artifact.source.splitlines()
+        for item in self.assessments:
+            if item.line is not None and (item.line > len(lines) or not lines[item.line - 1].strip()):
+                raise ValidationError("evidence must point to a nonempty line of the current code")
 
     def validate_for(self, artifact: CodeArtifact) -> None:
         if self.artifact_version != artifact.version:
@@ -111,7 +134,7 @@ class Message(Contract):
     run_id: str
     sender: str
     receiver: str
-    kind: Literal["task", "code", "review", "fix", "error"]
+    kind: Literal["task", "criteria", "code", "review", "fix", "error"]
     payload_ref: str
     created_at: datetime = field(default_factory=utc_now)
     schema_version: Literal[1] = 1

@@ -59,6 +59,8 @@ class HttpProvider:
         context = {"role": request.role, "task": request.task.to_dict(),
                    "code": request.code.to_dict() if request.code is not None else None,
                    "review": request.review.to_dict() if request.review is not None else None}
+        if request.criteria is not None:
+            context["criteria"] = request.criteria.to_dict()
         body = {"model": self.model, "messages": [
             {"role": "system", "content": request.system_prompt or "Return one valid JSON object."},
             {"role": "user", "content": json.dumps(context, ensure_ascii=False, allow_nan=False)},
