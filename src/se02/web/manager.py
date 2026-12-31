@@ -10,7 +10,7 @@ from threading import RLock
 from uuid import uuid4
 
 from se02 import __version__
-from se02.application import DEMO_TASK, build_http_provider, check_input
+from se02.application import DEMO_TASK, build_http_provider, check_input, parse_acceptance
 from se02.comparison import LIMITS, comparison_report, run_parallel
 from se02.config import Settings
 from se02.domain import CodeArtifact, ExecutionEvent, Task, ValidationError
@@ -117,7 +117,7 @@ class JobManager:
                 required = {'id','title','task','mode','scenario','status','created_at','repair_count','current_node','core_run_id','error','result','max_repairs'}
                 if not isinstance(job, dict) or type(job.get("with_analyst", False)) is not bool:
                     continue
-                names = set(job) - {"with_analyst", "recovery", "comparison", "graph", "change_request"}
+                names = set(job) - {"with_analyst", "recovery", "comparison", "graph", "change_request", "acceptance"}
                 if "comparison" in job and (
                     not isinstance(job["comparison"], str) or not ID.fullmatch(job["comparison"])
                     or job.get("mode") != "mock" or job.get("task") != DEMO_TASK or "with_analyst" not in job
@@ -221,7 +221,7 @@ class JobManager:
         if isinstance(body, dict) and set(body) == {"resume"}:
             return self._retry(body["resume"])
         allowed = {"task", "mode", "scenario", "max_repairs", "filename", "source", "with_analyst",
-                   "graph", "change_request"}
+                   "graph", "change_request", "acceptance"}
         if not isinstance(body, dict) or set(body) - allowed:
             raise ApiError(400,'Unknown request fields or invalid JSON object')
         if "graph" in body:
@@ -275,7 +275,7 @@ class JobManager:
             job["with_analyst"] = True
         if uploaded:
             job.update(title=filename, filename=filename, uploaded_source=source)
-        for key in ("graph", "change_request"):
+        for key in ("graph", "change_request", "acceptance"):
             if key in body:
                 job[key] = body[key]
         try:
@@ -386,6 +386,7 @@ class JobManager:
                     Task(task_id=job.get("comparison", identifier), description=job["task"]),
                     WorkflowConfig(max_repairs=plan.max_repairs, with_analyst=plan.with_analyst, graph=plan.graph),
                     initial_code=code, change_request=job.get("change_request"),
+                    acceptance=parse_acceptance(job["acceptance"], self._secret) if "acceptance" in job else None,
                 )
             with self._lock:
                 job.update(core_run_id=result.state.run_id, status=result.state.status,repair_count=result.state.repair_count,
@@ -438,7 +439,7 @@ class JobManager:
         snapshot.update(with_analyst=job.get("with_analyst", False), criteria=None,
                         plan=None, workflow_version=None, filename=job.get("filename"),
                         inspection=None, events=[], versions=[], reviews=[], review=None,
-                        messages=[], fixes=[], diff="")
+                        messages=[], fixes=[], diff="", behavior=[], has_acceptance="acceptance" in job)
         if "comparison" in job:
             snapshot["comparison"] = job["comparison"]
         for key in ("graph", "change_request"):
@@ -474,6 +475,8 @@ class JobManager:
 
     def download(self, identifier):
         snapshot = self.snapshot(identifier)
+        if snapshot["has_acceptance"] and (not snapshot["behavior"] or snapshot["behavior"][-1]["status"] != "passed"):
+            raise ApiError(409, "Independent functional checks must pass before download")
         if snapshot['status'] != 'succeeded' or not snapshot['versions'] or not snapshot['review'] or snapshot['review']['verdict']!='pass':
             raise ApiError(409,'Only a successfully completed run can be downloaded')
         return snapshot['versions'][-1]['source'].encode('utf-8')

@@ -1,0 +1,13 @@
+{
+  "function": "is_balanced",
+  "preserve_args": true,
+  "cases": [
+    {"id": "empty", "args": [""], "expected": true},
+    {"id": "nested", "args": ["{([x])}"], "expected": true},
+    {"id": "cross", "args": ["([)]"], "expected": false},
+    {"id": "early", "args": ["]"], "expected": false},
+    {"id": "open", "args": ["(()"], "expected": false},
+    {"id": "text", "args": ["中文(abc)[1+2]"], "expected": true},
+    {"id": "siblings", "args": ["[]{}()"], "expected": true}
+  ]
+}

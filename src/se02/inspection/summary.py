@@ -1,11 +1,23 @@
 """Portable projections of verified records. No prompt, source or provider response text."""
 
 from hashlib import sha256
+import json
 
 from .archive import RunArchive
 
 
-def summarize(archive: RunArchive) -> dict:
+def behavior(archive: RunArchive, index: int, *, show_cases=False) -> dict:
+    item = archive.evidence[index]
+    result = {"status": item.status, "passed": item.passed, "total": len(item.results),
+              "reviewer_verdict": item.reviewer.verdict, "engine": item.engine}
+    if show_cases:
+        data = archive.suite.to_dict()
+        result["function"] = data["function"]
+        result["cases"] = [{**case, **row.to_dict()} for case, row in zip(data["cases"], item.results, strict=True)]
+    return result
+
+
+def summarize(archive: RunArchive, *, show_cases=False) -> dict:
     versions = []
     for index, code in enumerate(archive.versions):
         report = archive.reviews[index] if index < len(archive.reviews) else None
@@ -19,6 +31,8 @@ def summarize(archive: RunArchive) -> dict:
             # The fixer addresses a previous issue. Only the next review can accept the change.
             "addressed_ids": sorted(archive.fixes[index - 1].changes) if index else [],
         })
+        if index < len(archive.evidence):
+            versions[-1]["behavior"] = behavior(archive, index, show_cases=show_cases)
         if archive.criteria is not None and report:
             versions[-1]["cases"] = {item.case_id: item.status for item in report.assessments}
     state, metadata = archive.state, archive.metadata
@@ -79,7 +93,17 @@ def render_text(data: dict) -> str:
             labels.append("审查发现 " + ", ".join(i["id"] for i in item["issues"]))
         if item.get("cases"):
             labels.append("验收 " + "  ".join(f"{key}={value}" for key, value in item["cases"].items()))
+        check = item.get("behavior")
+        if check:
+            labels.append(f'独立功能验收 {check["status"]} {check["passed"]}/{check["total"]}'
+                          f'  原审查 {check["reviewer_verdict"]}')
+        else:
+            labels.append("功能未验证")
         lines.append("  ".join(labels))
+        for case in (check or {}).get("cases", []):
+            details = json.dumps([case["args"], case["expected"]], ensure_ascii=False)
+            lines.append(f'  {case["id"]}  {case["status"]}  [输入参数, 期望] {details}  '
+                         f'实际 {case["actual_json"] or "—"}  {case["reason"]}')
     for row in data.get("decisions", []):
         lines.append(f'v{row["version"]} → {row["target"]}  {row["detail"]}')
     lines.extend(f'{step["node"]}  {step["status"]}' for step in data["steps"])

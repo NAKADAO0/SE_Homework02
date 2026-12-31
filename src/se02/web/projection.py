@@ -4,7 +4,7 @@ from difflib import unified_diff
 
 from se02.domain import ValidationError
 from se02.inspection import inspect_run
-from se02.inspection.summary import summarize
+from se02.inspection.summary import behavior, summarize
 from .designer import job_plan
 
 
@@ -44,7 +44,7 @@ def completed_view(folder, job):
         update = task.amended(job["change_request"]) if plan.amended and task else None
         if plan != record.metadata.plan or record.updated_task != update:
             raise ValidationError("Stored plan does not match job")
-    elif "graph" in job:
+    elif "graph" in job or "acceptance" in job:
         raise ValidationError("Designed job has no execution plan")
     if record.versions:
         first = next(event.node for event in record.events if event.node != "analyst")
@@ -57,6 +57,8 @@ def completed_view(folder, job):
     current = reviews[-1] if reviews and len(reviews) == len(record.versions) else None
     return {
         "inspection": summary,
+        "behavior": [{**behavior(record, i, show_cases=True), "reviewer_summary": check.reviewer.summary}
+                     for i, check in enumerate(record.evidence)],
         "criteria": record.criteria.to_dict() if record.criteria else None,
         "plan": summary["plan"],
         "workflow_version": summary["workflow_version"],
