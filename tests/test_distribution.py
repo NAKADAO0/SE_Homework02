@@ -33,6 +33,10 @@ class DistributionTests(unittest.TestCase):
             with zipfile.ZipFile(releases[0]) as package:
                 self.assertIsNone(package.testzip())
                 self.assertIn("scripts/check_workbench.py", package.namelist())
+                self.assertIn("docs/PROJECTS.md", package.namelist())
+                for ext in ("html", "css", "js"):
+                    self.assertIn("src/se02/web/static/project." + ext, package.namelist())
+                self.assertIn("tests/test_project_example.py", package.namelist())
                 manifest = json.loads(package.read("MANIFEST.json"))
                 self.assertEqual(set(package.namelist()), set(manifest["files"]) | {"MANIFEST.json"})
                 self.assertEqual(manifest["version"], __version__)
@@ -44,6 +48,12 @@ class DistributionTests(unittest.TestCase):
 
             env = {k: v for k, v in os.environ.items() if not k.startswith("SE02_")}
             env.update(PYTHONPATH=str(checkout / "src"), PYTHONUTF8="1", PYTHONNOUSERSITE="1")
+            project = subprocess.run(
+                [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_project_example.py"],
+                cwd=checkout, env=env, encoding="utf-8", capture_output=True, timeout=30,
+            )
+            self.assertEqual(project.returncode, 0, project.stderr)
+            self.assertNotIn("Ran 0 tests", project.stderr)
             cases = [
                 ("direct_pass", 0, "succeeded", 0), ("repair_pass", 0, "succeeded", 1),
                 ("always_reject", 3, "needs_attention", 2), ("call_failure", 1, "failed", 0),

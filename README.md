@@ -1,12 +1,32 @@
 # Lab2 · FlowReview 代码审查与修复工作流
 
-输入函数需求或上传 Python 文件，沿着工作流查看初稿、问题、修复和复审。默认由编码、审查和修复三个 Agent 协作。加入需求分析 Agent 后，可以先明确验收标准，也可以先写初稿再引入需求变更。拖拽连线决定执行顺序，审查结果决定是否继续修复。
+FlowReview 支持整包项目修改和单文件工作流。可以在浏览器里查看各个 Agent 的判断、检查代码差异，再下载通过复审的结果。
 
-**修改已有代码**时，选择“上传代码”，保留原稿作为 v1。勾选需求分析后可填写修改目标与边界条件。将修复上限设为 1 或 2，工作流会按审查结论修改、复审。可查看逐行差异，下载通过的终稿。
+| 任务 | 工作台入口 | 可查看的结果 |
+| --- | --- | --- |
+| 让一项修改同时覆盖定义、调用方和测试 | **上传项目 ZIP** | 需求分析、跨文件编码、集成复审与按需修复。可逐个对比修改前后并下载完整项目 |
+| 修改已有 Python 函数 | **上传代码** | 以原文件作为 v1，按问题修复并复审，可选独立功能验收 |
+| 从题面生成代码 | **在线需求** | 拖拽编排分析和编码的先后顺序，按审查结论决定后续节点 |
+| 不使用密钥体验协作 | **离线示例**或项目页的**运行离线样例** | 固定响应搭配实际工作流、检查和下载 |
 
-[独立功能验收](docs/BEHAVIOR.md) · [拖拽编排与分支决策](docs/DESIGNER.md) · [架构和数据契约](Design.md) · [使用文档](docs/CLI_GUIDE.md) · [验收用例](docs/ACCEPTANCE.md)
+[项目 ZIP 与跨文件修改](docs/PROJECTS.md) · [独立功能验收](docs/BEHAVIOR.md) · [拖拽编排与分支决策](docs/DESIGNER.md) · [架构和数据契约](Design.md) · [使用文档](docs/CLI_GUIDE.md) · [验收用例](docs/ACCEPTANCE.md)
 
-## 三分钟复现
+## 在浏览器中修改项目
+
+在仓库根目录运行以下命令，使用 Python 3.11 或以上版本。
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path .\src).Path
+python -m se02.web --port 8763
+```
+
+打开[项目工作台](http://127.0.0.1:8763/project)，点击“运行离线样例”。运费函数增加了必填参数，订单调用方漏传了参数。打开“协作详情”查看退回原因，再切换三个变更文件，核对调用方修复和新增的边界测试。
+
+使用自己的 ZIP 时，先按[模型配置说明](docs/CLI_GUIDE.md)设置服务端密钥，再以 `python -m se02.web --port 8763 --config config.example.toml` 启动。上传后在本机预览目录，选择相关文件，填写需求并开始协作。只有所选内容、需求和协作所需的上下文会发给模型。复审通过后可下载保留其余文件的完整项目。
+
+输入包最多 20 MiB，解压后最多 64 MiB。可选最多 48 个文件，文本合计 128 KiB。工作台不会运行上传项目，请检查差异并自行运行适用的测试。更多限制和接口见[项目使用指南](docs/PROJECTS.md)。
+
+## 三分钟复现单文件工作流
 
 在本仓库根目录打开 PowerShell。以下命令使用 Python 3.11 或以上版本和标准库，无需 API 密钥。Linux 或 macOS 下将第一行换成 `export PYTHONPATH=src`。
 
@@ -56,7 +76,7 @@ python examples/parallel_review.py
 2. 选择“每轮人工确认”并“应用到工作台”。点“运行示例”，在第一次退回时检查源码和报告。确认修复后，打开“查看执行路径”核对两次审查。
 3. 把规则改为“仅严重问题”再运行。相同的 `major` 问题这次转人工，修复次数为 0，终稿不能下载。
 
-可导出 JSON，用 `python -m se02 demo --scenario repair_pass --graph examples/flows/change.json` 运行配套的[流程图](examples/flows/change.json)。[编排指南](docs/DESIGNER.md)还给出在线需求变更与离线对照实验。上传代码会跳过编码角色。
+可导出 JSON，用 `python -m se02 demo --scenario repair_pass --graph examples/flows/change.json` 运行配套的[流程图](examples/flows/change.json)。[编排指南](docs/DESIGNER.md)还给出在线需求变更与离线对照实验。上传单个 Python 文件会跳过编码角色。
 
 ## 观察四个角色如何协作
 
@@ -68,7 +88,7 @@ python -m se02 inspect $run.run_dir
 | 角色 | 在本例中作出的决定 | 可核对的文件 |
 | --- | --- | --- |
 | 需求分析 | 把求和要求拆成混合整数、空列表和全负数三个用例 | `criteria.json` |
-| 编码 | 生成实现并记录函数行为，上传入口直接保留原稿 | `code/v1.py` |
+| 编码 | 生成实现并记录函数行为，单文件上传入口直接保留原稿 | `code/v1.py` |
 | 审查 | 追踪空列表分支到第 2 行，给出 `EMPTY_SUM` 问题 | `reviews/review_0.json` |
 | 修复 | 按问题编号修改空列表分支，交给审查角色复核 | `fixes/fix_v2.json`、`code/v2.py` |
 
@@ -147,7 +167,7 @@ python -m se02.web --port 8763 --config config.example.toml
 
 `--check-syntax` 在每次审查前编译检查 Python 源码，不执行提交。发现语法错误时，该轮跳过模型审查，失败报告按原有预算交给修复 Agent。用 `--max-repairs 0` 可以只审查。通过命令行启用的检查仅作用于本次运行。
 
-浏览器打开 [本地工作区](http://127.0.0.1:8763)，上传 UTF-8 的单个 Python 文件，最大 32 KiB。网页支持版本对照、报告、运行记录和下载。上传入口跳过编码角色，直接以原文件作为 v1。
+浏览器打开 [本地工作区](http://127.0.0.1:8763)，上传 UTF-8 的单个 Python 文件，最大 32 KiB。网页支持版本对照、报告、运行记录和下载。单文件上传入口跳过编码角色，直接以原文件作为 v1。
 
 ## 回归测试与交付
 
