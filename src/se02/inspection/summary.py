@@ -1,0 +1,61 @@
+"""Portable projections of verified records. No prompt, source or provider response text."""
+
+from hashlib import sha256
+
+from .archive import RunArchive
+
+
+def summarize(archive: RunArchive) -> dict:
+    versions = []
+    for index, code in enumerate(archive.versions):
+        report = archive.reviews[index] if index < len(archive.reviews) else None
+        versions.append({
+            "version": code.version,
+            "parent_version": code.parent_version,
+            "sha256": sha256(code.source.encode("utf-8")).hexdigest(),
+            "verdict": report.verdict if report else None,
+            "issues": [{"id": item.issue_id, "severity": item.severity} for item in report.issues]
+            if report else [],
+            # The fixer addresses a previous issue. Only the next review can accept the change.
+            "addressed_ids": sorted(archive.fixes[index - 1].changes) if index else [],
+        })
+    state, metadata = archive.state, archive.metadata
+    return {
+        "run_id": state.run_id,
+        "workflow_version": metadata.workflow_version if metadata else None,
+        "plan": metadata.plan.to_dict() if metadata else None,
+        "status": state.status,
+        "current_node": state.current_node,
+        "repair_count": state.repair_count,
+        "message_count": len(archive.messages),
+        "provider_attempts": sum(
+            event.phase == "provider" and event.status == "running" for event in archive.events
+        ),
+        "versions": versions,
+        "steps": [
+            {"node": event.node, "status": event.status, "version": event.artifact_version,
+             "elapsed_ms": round(event.elapsed_ms, 2) if event.elapsed_ms is not None else None}
+            for event in archive.events if event.phase == "node" and event.status != "running"
+        ],
+    }
+
+
+def render_text(data: dict) -> str:
+    plan = data["plan"]
+    budget = plan["max_repairs"] if plan else "?"
+    version = data["workflow_version"] or "未记录版本"
+    lines = [
+        f'{data["run_id"]} · {version} · {data["status"]}',
+        f'修复 {data["repair_count"]}/{budget}  消息 {data["message_count"]}  '
+        f'模型请求尝试 {data["provider_attempts"]}',
+    ]
+    for item in data["versions"]:
+        verdict = item["verdict"] or "尚未审查"
+        labels = [f'v{item["version"]}', verdict, item["sha256"][:12]]
+        if item["addressed_ids"]:
+            labels.append("针对 " + ", ".join(item["addressed_ids"]))
+        if item["issues"]:
+            labels.append("审查发现 " + ", ".join(i["id"] for i in item["issues"]))
+        lines.append("  ".join(labels))
+    lines.extend(f'{step["node"]}  {step["status"]}' for step in data["steps"])
+    return "\n".join(lines)
