@@ -3,6 +3,8 @@
 from hashlib import sha256
 import json
 
+from se02.acceptance.guidance import guidance
+
 from .archive import RunArchive
 
 
@@ -12,6 +14,9 @@ def behavior(archive: RunArchive, index: int, *, show_cases=False) -> dict:
               "reviewer_verdict": item.reviewer.verdict, "engine": item.engine}
     if show_cases:
         data = archive.suite.to_dict()
+        hints = guidance(archive.versions[index].source, item.results)
+        if hints:
+            result["guidance"] = hints
         result["function"] = data["function"]
         result["cases"] = [{**case, **row.to_dict()} for case, row in zip(data["cases"], item.results, strict=True)]
     return result

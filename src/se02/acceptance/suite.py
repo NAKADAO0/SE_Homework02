@@ -68,7 +68,9 @@ class Suite:
 
     def __post_init__(self):
         try:
-            if not isinstance(self._json, str) or len(self._json.encode("utf-8")) > MAX_BYTES:
+            if not isinstance(self._json, str):
+                raise ValidationError("验收用例必须以 JSON 文本传入，请保留文件原文。")
+            if len(self._json.encode("utf-8")) > MAX_BYTES:
                 raise ValidationError("验收文件不能超过 16 KiB。")
             obj = json.loads(self._json, object_pairs_hook=_unique)
             _validate(obj)

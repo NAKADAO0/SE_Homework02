@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from se02 import __version__
 from se02.acceptance import evaluate
+from se02.acceptance.guidance import guidance
 from se02.acceptance.suite import MAX_BYTES
 from se02.application import DEMO_TASK, build_http_provider, check_input, parse_acceptance
 from se02.config import load_config
@@ -209,15 +210,22 @@ def _load_cases(path, secret):
 
 def _check(args, safe):
     suite = _load_cases(args.acceptance, os.environ.get("SE02_API_KEY"))
-    results = evaluate(_submission(args.source).source, suite)
+    source = _submission(args.source).source
+    results = evaluate(source, suite)
+    hints = guidance(source, results)
     passed = sum(row.status == "passed" for row in results)
     if args.json:
         details = [dict(case_id=row.case_id, status=row.status, reason=row.reason) for row in results]
-        _print_json(dict(passed=passed, total=len(results), results=details), safe)
+        report = dict(passed=passed, total=len(results), results=details)
+        if hints:
+            report["guidance"] = hints
+        _print_json(report, safe)
     else:
         print(f"本机功能验收通过 {passed}/{len(results)}")
         for row in results:
             print(safe(f"{row.case_id} · {row.status} · {row.reason}"))
+        for hint in hints:
+            print(f"建议检查第 {hint['line']} 行。{hint['message']}")
         if any(row.status == "blocked" for row in results):
             print("检查函数名、语法和资源上限。可用普通循环代替复杂调用，详见 docs/BEHAVIOR.md。")
     return 0 if passed == len(results) else 3
