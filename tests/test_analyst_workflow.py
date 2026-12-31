@@ -61,6 +61,13 @@ class AnalystWorkflowTests(unittest.TestCase):
         self.assertEqual([r.role for r in self.requests], ["analyst", "reviewer", "fixer", "reviewer"])
         self.assertEqual(archive.state.status, "succeeded")
 
+    def test_bom_and_crlf_do_not_change_the_original_or_cause_a_false_syntax_error(self):
+        original = "\ufeff" + BAD_CODE.replace("\n", "\r\n")
+        archive = self.workflow(source=original)
+        self.assertEqual(archive.versions[0].source, original)
+        self.assertEqual(archive.reviews[0].issues[0].issue_id, "EMPTY_SUM")
+        self.assertEqual(archive.state.status, "succeeded")
+
     def test_missing_entry_point_blocks_acceptance_without_executing_code(self):
         sentinel = self.root / "should-not-exist"
         source = f"open({str(sentinel)!r}, 'w')\ndef wrong_name(values): return 42"

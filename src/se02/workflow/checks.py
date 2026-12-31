@@ -13,7 +13,8 @@ ReviewCheck = Callable[[Task, CodeArtifact], ReviewIssue | None]
 def check_python_syntax(task: Task, code: CodeArtifact) -> ReviewIssue | None:
     """Compile the submitted module for diagnostics only. Never run its bytecode."""
     try:
-        compile(code.source, f"<v{code.version}.py>", "exec", dont_inherit=True)
+        # A leading UTF-8 signature belongs to the original bytes, not Python syntax.
+        compile(code.source.removeprefix("\ufeff"), f"<v{code.version}.py>", "exec", dont_inherit=True)
     except SyntaxError as exc:
         location = f"第 {exc.lineno} 行" if exc.lineno else "源码"
         return ReviewIssue(
@@ -30,7 +31,7 @@ def _entry_point(context: AgentInput) -> ReviewIssue | None:
     if problem is not None:
         return problem
     name = context.criteria.function_name
-    tree = ast.parse(context.code.source)
+    tree = ast.parse(context.code.source.removeprefix("\ufeff"))
     if not any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name
                for node in tree.body):
         return ReviewIssue(issue_id="MISSING_ENTRY_POINT", severity="blocker",

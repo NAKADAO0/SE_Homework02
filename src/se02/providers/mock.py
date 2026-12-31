@@ -61,7 +61,7 @@ class MockProvider:
         elif request.role == "reviewer":
             if request.criteria is not None:
                 # Match only known code in the offline scenario. Never infer results for new submissions.
-                source = request.code.source.replace("\r\n", "\n").rstrip()
+                source = request.code.source.removeprefix("\ufeff").replace("\r\n", "\n").rstrip()
                 if source not in {GOOD_CODE.rstrip(), BAD_CODE.rstrip()}:
                     raise ValidationError("offline cases only cover the supplied sum examples")
                 rejected = source == BAD_CODE.rstrip()
