@@ -32,8 +32,14 @@ _LOCAL = {"node_modules", "__pycache__", "venv", "env", "site-packages", "vendor
 _SENSITIVE = re.compile(r"(?:^|[_.-])(?:tokens?|passwords?|credentials?|secrets?|private[_-]?key|api[_-]?key)(?:$|[_.-])", re.I)
 _KEY = re.compile(
     r"(?i)(?:\bsk-[a-z\d_-]{16,}|\bgh[pousr]_[a-z\d]{20,}|-----BEGIN [\w ]*PRIVATE KEY-----"
-    r"|(?:password|passwd|api[_-]?key|client[_-]?secret|auth[_-]?token|access[_-]?token|secret[_-]?key)"
+    r"|\b[a-z][a-z0-9+.-]*://[^\s/:@]{1,256}:[^\s/@]{1,512}@"
+    r"|(?:password|passwd|api[_-]?key|client[_-]?secret|auth[_-]?token|access[_-]?token|secret[_-]?key"
+    r"""|["'](?:token|secret))"""
     r"""["']?\s*[:=]\s*["'][^'"\r\n]{3,}["']|\bBearer\s+[A-Za-z0-9._~-]{12,})"""
+)
+_PLAIN_SETTING = re.compile(
+    r"(?im)^[ \t]*(?:[-\w]*[_-])?(?:password|passwd|token|secret|api[_-]?key|private[_-]?key)"
+    r"""[ \t]*[:=][ \t]*[^\s'"\x23]{3,}"""
 )
 BOM = b"\xef\xbb\xbf"
 
@@ -47,8 +53,9 @@ def sensitive(text: str, secret: str | None = None) -> bool:
 
 
 def _validate_path(path: str) -> str:
-    if (not isinstance(path, str) or not path or len(path.encode("utf-8")) > 512
-            or any(unicodedata.category(c) in {"Cf", "Cc", "Cs"} for c in path)):
+    if (not isinstance(path, str) or not path or len(path) > 512
+            or any(unicodedata.category(c) in {"Cf", "Cc", "Cs"} for c in path)
+            or len(path.encode("utf-8")) > 512):
         raise ValidationError("ZIP 中含无效或过长的路径。")
     normalized = unicodedata.normalize("NFKC", path)
     for name in (path, normalized):
@@ -77,7 +84,7 @@ def _validate_names(entries):
         (directories if is_dir else files).add(key)
 
 
-def _local_reason(path: str, raw: bytes) -> str:
+def local_reason(path: str, raw: bytes) -> str:
     name = PurePosixPath(path.casefold())
     if (any(part.startswith(".") or part in _LOCAL or _SENSITIVE.search(part) for part in name.parts)
             or name.name.endswith((".min.js", ".min.css", "-lock.json", ".lock", ".lock.yaml"))):
@@ -90,6 +97,8 @@ def _local_reason(path: str, raw: bytes) -> str:
         text = raw.decode("utf-8-sig")
     except UnicodeError:
         return "非 UTF-8 文件"
+    if name.suffix in {".yaml", ".yml", ".ini", ".cfg", ".toml", ".txt"} and _PLAIN_SETTING.search(text):
+        return "疑似凭据"
     return "疑似凭据" if sensitive(text) or sensitive(path) else ""
 
 
@@ -134,7 +143,7 @@ class ProjectZip:
                     if secret and (secret in name or secret.encode("utf-8") in data):
                         raise ValidationError("项目包含当前服务凭据，请移除后重新打包。")
                     result[name] = Member(name, data, directory, info.date_time, mode & 0o777,
-                                          "" if directory else _local_reason(name, data))
+                                          "" if directory else local_reason(name, data))
         except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, OSError,
                 UnicodeError, OverflowError, struct.error, zlib.error):
             raise ValidationError("无法读取 ZIP，请检查文件是否完整、使用标准压缩方式且未加密。") from None
@@ -159,7 +168,7 @@ class ProjectZip:
             data = text.encode("utf-8")
             if previous and previous.data.startswith(BOM):
                 data = BOM + data
-            if _local_reason(path, data):
+            if local_reason(path, data):
                 raise ValidationError("修改结果包含无效内容、疑似凭据或超过文件大小限制。")
             members[path] = Member(path, data, False, previous.timestamp if previous else (1980, 1, 1, 0, 0, 0),
                                    previous.mode if previous else 0o644, "")
@@ -199,7 +208,7 @@ def selection(archive: ProjectZip, files: list[str], additions: list[str]) -> di
         _validate_names([(m.name, m.directory) for m in archive.entries.values()] +
                         [(p, False) for p in additions])
         for path in additions:
-            if _local_reason(path, b""):
+            if local_reason(path, b""):
                 raise ValidationError("新增文件只能使用允许修改的源码或文本路径。")
             context[path] = ""
     if sum(len(s.encode("utf-8")) for s in context.values()) > MAX_CONTEXT:

@@ -213,6 +213,7 @@ function renderDiff() {
     line.append(node("span", "ln", row.old ?? ""), node("span", "ln", row.new ?? ""),
       node("span", "sign", sign), node("code", "", row.text));
     lines.append(line);
+    if (row.no_newline) lines.append(node("p", "skip", "文件末尾没有换行符"));
   }
   panel.append(lines);
 }

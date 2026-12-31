@@ -89,6 +89,25 @@ class ProjectArchiveTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             ProjectZip.read(zipped(("asset.dat", b"abc12345")), secret="abc12345")
 
+    def test_plain_config_password_and_embedded_login_are_not_sent(self):
+        local = {"settings.yaml": "password: local-only-example\n",
+                 "settings.ini": "client_secret=example-placeholder\n",
+                 "db.py": 'dsn="postgresql://demo:example@localhost/inventory"\n',
+                 "config.json": '{"token": "test-token-for-unit-test"}'}
+        pkg = ProjectZip.read(zipped(*local.items(), ("safe.py", "password = get_input()\n")))
+        self.assertEqual([x["path"] for x in pkg.catalog() if x["editable"]], ["safe.py"])
+        for path in local:
+            with self.assertRaises(ValidationError):
+                selection(pkg, [path], [])
+
+    def test_additions_and_final_size_include_utf8_bom(self):
+        pkg = ProjectZip.read(self.original)
+        target = "商店/src/main.py"
+        with self.assertRaises(ValidationError):
+            selection(pkg, [target], ["商店/src/\ud800.py"])
+        with self.assertRaises(ValidationError):
+            pkg.export({target: "x" * 65534}, selection(pkg, [target], []))
+
     def test_scope_and_output_cannot_overwrite_unselected_or_protected_entries(self):
         pkg = ProjectZip.read(self.original)
         target = "商店/src/main.py"

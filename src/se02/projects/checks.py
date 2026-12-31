@@ -38,6 +38,9 @@ class _Module:
     @classmethod
     def parse(cls, path, text):
         tree = ast.parse(text)
+        # Syntax such as a repeated keyword or a top-level return survives AST parsing.
+        # Validate the module without running the resulting code.
+        compile(tree, "<project>", "exec", dont_inherit=True)
         parts = PurePosixPath(path).with_suffix("").parts
         exports, dynamic = {}, False
         for node in tree.body:
@@ -126,6 +129,10 @@ def _dependencies(path, module, modules):
                 yield f"调用 {dest} 的 {name} 时，实参与函数签名不匹配。"
 
 
+def _reject_constant(_):
+    raise ValueError("Non-standard JSON constant")
+
+
 def _scan(files):
     parsed, issues = {}, set()
     for path, text in files.items():
@@ -134,7 +141,7 @@ def _scan(files):
             if ext in {".py", ".pyi"}:
                 parsed[path] = _Module.parse(path, text)
             elif ext == ".json":
-                json.loads(text)
+                json.loads(text, parse_constant=_reject_constant)
             elif ext == ".toml":
                 tomllib.loads(text)
         except (ValueError, SyntaxError, OverflowError, RecursionError) as exc:

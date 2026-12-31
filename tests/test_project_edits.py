@@ -49,6 +49,22 @@ class EditTests(unittest.TestCase):
         self.assertEqual(file_delta("a", "a")["rows"], [])
 
 
+    def test_scattered_edits_in_a_long_file_have_compact_numbered_diffs(self):
+        left = "".join(f"{n}\n" for n in range(9000))
+        right = left.replace("3101\n", "a\nb\n").replace("5802\n", "c\n")
+        diff = file_delta(left, right)
+        self.assertEqual((diff["added"], diff["removed"]), (3, 2))
+        self.assertLess(len(diff["rows"]), 24)
+        self.assertEqual([(r["new"], r["text"]) for r in diff["rows"] if r["kind"] == "add"],
+                         [(3102, "a"), (3103, "b"), (5804, "c")])
+        self.assertTrue(file_delta("x\n" * 15000, "y\n" * 12000)["whole_file"])
+
+    def test_final_newline_is_visible_in_the_diff(self):
+        diff = file_delta("text", "text\n")
+        self.assertTrue(diff["rows"][0]["no_newline"])
+        self.assertFalse(diff["rows"][1].get("no_newline"))
+
+
 class IntegrationTests(unittest.TestCase):
     def test_cross_file_api_update_requires_callers_to_be_updated(self):
         base = {"shop/pkg/rates.py": "def fee(count): return count\n",
@@ -75,6 +91,12 @@ class IntegrationTests(unittest.TestCase):
         issues = integration_checks(base, base | {"app.py": "def f( : pass", "config.json": "{",
                                                    "pyproject.toml": "a = ['"})
         self.assertEqual({i["path"] for i in issues}, {"app.py", "config.json", "pyproject.toml"})
+
+    def test_semantically_invalid_python_and_nonstandard_json_do_not_pass(self):
+        for text in ("return 9", "break", "def f(x, x): pass", "f(x=1, x=2)"):
+            with self.subTest(text=text):
+                self.assertEqual(len(integration_checks({}, {"main.py": text})), 1)
+        self.assertTrue(integration_checks({}, {"config.json": '{"discount": NaN}'}))
 
     def test_parameter_defaults_varargs_and_decorators(self):
         for decl in ("def f(a, b=1): pass", "def f(*args, **kwargs): pass", "@wrap\ndef f(): pass"):

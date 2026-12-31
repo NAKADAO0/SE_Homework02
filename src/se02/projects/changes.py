@@ -5,7 +5,7 @@ import re
 
 from se02.application import check_input
 from se02.domain import ValidationError
-from .archive import MAX_CONTEXT, MAX_TEXT, sensitive
+from .archive import MAX_CONTEXT, MAX_TEXT, local_reason, sensitive
 
 
 def checked_text(value, *, limit, secret=None, empty=False):
@@ -70,6 +70,9 @@ def apply_edits(current, changes, *, secret=None):
         checked_text(item["reason"], limit=800, secret=secret)
         try:
             updated[path] = _edit(current[path], item["edits"], secret)
+            reason = local_reason(path, updated[path].encode("utf-8"))
+            if reason:
+                raise ValidationError("修改结果不可用，" + reason + "。")
         except ValidationError as exc:
             raise ValidationError(f"{path} · {exc}") from None
     joined = current | updated
@@ -84,15 +87,23 @@ def file_delta(before: str, after: str) -> dict:
     rows, added, removed, cursor = [], 0, 0, 0
     if a == b:
         return dict(rows=[], added=0, removed=0)
-    # Cap quadratic matching for adversarial input; keep both full sources available.
-    compact = max(len(a), len(b)) > 4000
-    if compact:
+    # Exclude identical margins before the bounded line matcher, even in very long files.
+    left, right = 0, 0
+    shared = min(len(a), len(b))
+    while left < shared and a[left] == b[left]:
+        left += 1
+    while right < shared - left and a[-1 - right] == b[-1 - right]:
+        right += 1
+    left, right = max(0, left - 3), max(0, right - 3)
+    if max(len(a), len(b)) - left - right > 4000:
         return dict(rows=[], added=len(b), removed=len(a), whole_file=True)
-    for group in SequenceMatcher(None, a, b).get_grouped_opcodes(n=3):
-        start = group[0][1]
+    matcher = SequenceMatcher(None, a[left:len(a) - right], b[left:len(b) - right])
+    for group in matcher.get_grouped_opcodes(n=3):
+        start = group[0][1] + left
         if start > cursor:
             rows.append(dict(kind="skip", count=start - cursor))
         for kind, i, j, k, end in group:
+            i, j, k, end = i + left, j + left, k + left, end + left
             if kind == "equal":
                 for offset, line in enumerate(a[i:j]):
                     rows.append(dict(kind="same", old=i + offset + 1, new=k + offset + 1,
@@ -101,9 +112,11 @@ def file_delta(before: str, after: str) -> dict:
                 removed += j - i
                 added += end - k
                 for n in range(i, j):
-                    rows.append(dict(kind="remove", old=n + 1, new=None, text=a[n].rstrip("\r\n")))
+                    rows.append(dict(kind="remove", old=n + 1, new=None, text=a[n].rstrip("\r\n"),
+                                     no_newline=not a[n].endswith(("\r", "\n"))))
                 for n in range(k, end):
-                    rows.append(dict(kind="add", old=None, new=n + 1, text=b[n].rstrip("\r\n")))
+                    rows.append(dict(kind="add", old=None, new=n + 1, text=b[n].rstrip("\r\n"),
+                                     no_newline=not b[n].endswith(("\r", "\n"))))
             cursor = j
     if cursor < len(a):
         rows.append(dict(kind="skip", count=len(a) - cursor))
