@@ -56,6 +56,25 @@ class WebTests(unittest.TestCase):
                 return item
             time.sleep(.08)
         self.fail('run did not finish')
+    def test_comparison_endpoint_rejects_live_data_and_preserves_run_links(self):
+        for invalid in ({"compare": True, "mode": "http"}, {"compare": True, "source": "pass"}):
+            self.assertEqual(self.request("POST", "/api/runs", invalid)[0], 400)
+        self.assertEqual(self.request("GET", "/api/comparisons/not-an-id")[0], 404)
+        status, data = self.request("POST", "/api/runs", {"compare": True, "with_analyst": True})
+        self.assertEqual(status, 202)
+        path = "/api/comparisons/" + json.loads(data)["comparison"]
+        status, data = self.request("GET", path)
+        self.assertEqual(status, 200)
+        for row in json.loads(data)["branches"]:
+            self.wait(row["id"])
+        status, data = self.request("GET", path)
+        self.assertEqual(status, 200)
+        report = json.loads(data)
+        self.assertEqual(report["minimum_passing_budget"], 1)
+        self.assertEqual([row["versions"] for row in report["branches"]], [1, 2, 2])
+        self.assertNotIn(b"source", data)
+        self.assertNotIn(b"run_dir", data)
+
     def test_mock_artifacts_history_download(self):
         status, data = self.request('POST','/api/runs', {'mode':'mock','scenario':'repair_pass','max_repairs':2,'task':'ignored custom task'})
         self.assertEqual(status,202,data)

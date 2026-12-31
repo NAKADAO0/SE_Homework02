@@ -35,7 +35,7 @@ def completed_view(folder, job):
     recovery = job.get("recovery", {})
     if recovery and (not record.metadata or record.metadata.resumed_from != recovery["run"]):
         raise ValidationError("Recovery source does not match the stored job")
-    if task and (task.task_id != recovery.get("task", job["id"]) or task.description != job["task"]):
+    if task and (task.task_id != recovery.get("task", job.get("comparison", job["id"])) or task.description != job["task"]):
         raise ValidationError("UI job does not match stored task")
     uploaded = "uploaded_source" in job
     if record.metadata:

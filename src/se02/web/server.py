@@ -117,6 +117,8 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
                     self._json(200,manager.config())
                 elif path == '/api/runs':
                     self._json(200,manager.runs())
+                elif path.startswith('/api/comparisons/'):
+                    self._json(200, manager.comparison(path[len('/api/comparisons/'):]))
                 elif path.startswith('/api/runs/'):
                     tail = path[len('/api/runs/'):]
                     if tail.endswith('/download'):
