@@ -101,27 +101,44 @@ class IssueLedger:
     def __init__(self, rules):
         self.rules = rules
         self.identities = {}
+        self.next_id = 1
         self.open = []
 
     def update(self, findings):
         prior = {row["id"] for row in self.open}
         current, occurrences = [], {}
+        findings = list(findings)
+        reserved = {r["previous_id"] for r in findings if "previous_id" in r}
         for row in findings:
             key = (row["source"], row["kind"], row.get("path"), row.get("target"), row.get("symbol"),
                    row.get("identity", row["reason"].strip().casefold()))
             occurrence = occurrences.get(key, 0)
             occurrences[key] = occurrence + 1
-            ident = self.identities.setdefault((key, occurrence), f"I{len(self.identities) + 1:03}")
+            ident = row.get("previous_id") or self.identities.get((key, occurrence))
+            if not ident or ("previous_id" not in row and ident in reserved):
+                ident = f"I{self.next_id:03}"
+                self.next_id += 1
+            self.identities[key, occurrence] = ident
+            reserved.add(ident)
             refs = related(self.rules, row.get("path"), row.get("target"), *row.get("affected", ()))
             clean = {k: v for k, v in row.items() if k != "identity"}
             current.append(clean | dict(id=ident, requirements=refs))
         self.open = current
         return current, sorted(prior - {row["id"] for row in current})
 
-    def handoff(self):
+    def reject_patch(self, reason, needs_scope):
+        # No candidate was installed, so existing findings cannot be resolved yet.
+        unresolved = [row for row in self.open if row["source"] != "patch"]
+        self.update([dict(source="patch", kind="invalid", severity="blocker",
+                          reason=reason, needs_scope=needs_scope)])
+        self.open = unresolved + self.open
+        return self.open
+
+    def handoff(self, *, review=False):
         """Only the minimum triage data goes to the fixer. Private cases stay local."""
         allowed = ("id", "path", "reason", "severity", "line", "source", "requirements")
-        return [{k: issue[k] for k in allowed if issue.get(k) is not None} for issue in self.open]
+        return [{k: issue[k] for k in allowed if issue.get(k) is not None} for issue in self.open
+                if not review or issue["source"] == "reviewer"]
 
 
 def rule_results(rules, changed, issues, evidence):

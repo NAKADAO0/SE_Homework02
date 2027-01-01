@@ -148,8 +148,11 @@ def evaluate_project(files, suite, *, first=()):
     program = ProjectProgram(files)
     checks = [(target, case) for target in suite.to_dict()["targets"] for case in target["cases"]]
     # Re-test previously failed cases first, without omitting the rest of the suite.
+    order = {case["id"]: i for i, (_, case) in enumerate(checks)}
     checks.sort(key=lambda item: item[1]["id"] not in first)
     cases = [_evaluate(program, target, case) for target, case in checks]
+    # Persist canonical order so independent download verification is reproducible.
+    cases.sort(key=lambda case: order[case["id"]])
     passed = sum(c["status"] == "passed" for c in cases)
     status = "passed" if passed == len(cases) else "failed"
     if any(c["status"] == "blocked" for c in cases):

@@ -34,6 +34,28 @@ MESSAGES = {
 }
 
 
+def repair_choice(rule: Rule, *, choice: Choice | None, unmet: bool, severities: set[str],
+                  repeated: bool, behavior_change: BehaviorChange | None) -> tuple[bool, str] | None:
+    """Choose the repair port for an eligible rejection in either workbench."""
+    if rule == "ask":
+        if choice is None:
+            return None
+        reason = {"repair": "approved", "manual": "declined", "timeout": "timeout"}[choice]
+        return choice == "repair", reason
+    if rule == "progress":
+        if behavior_change is not None:
+            return behavior_change in ("improved", "changed"), behavior_change
+        return not repeated, "repeated" if repeated else "matched"
+    if rule == "always":
+        return True, "automatic"
+    if rule == "unmet":
+        repair = unmet
+    else:
+        levels = {"blocker", "major"} if rule == "major" else {"blocker"}
+        repair = not severities.isdisjoint(levels)
+    return repair, "matched" if repair else "unmatched"
+
+
 @dataclass(frozen=True, kw_only=True)
 class Route(Contract):
     target: Literal["done", "manual", "fixer"]
@@ -166,28 +188,17 @@ class FlowGraph(Contract):
         if exhausted:
             return Route(target="manual" if exit_node == "manual" else self.target(exit_node, "manual"),
                          reason="budget")
-        if self.rule == "ask":
-            if choice is None:
-                return None
-            reason = {"repair": "approved", "manual": "declined", "timeout": "timeout"}[choice]
-            repair = choice == "repair"
-        elif self.rule == "progress" and previous is not None and behavior_change is not None:
-            reason = behavior_change
-            repair = reason in ("improved", "changed")
-        elif self.rule == "progress":
-            before = {item.issue_id for item in previous.issues} if previous else set()
-            repair = before != {item.issue_id for item in report.issues}
-            reason = "matched" if repair else "repeated"
-        elif self.rule == "always":
-            repair, reason = True, "automatic"
-        else:
-            if self.rule == "unmet":
-                repair = behavior_failed or any(case.status in ("missed", "blocked")
-                                                 for case in report.assessments)
-            else:
-                levels = {"blocker", "major"} if self.rule == "major" else {"blocker"}
-                repair = any(issue.severity in levels for issue in report.issues)
-            reason = "matched" if repair else "unmatched"
+        before = {item.issue_id for item in previous.issues} if previous else set()
+        pick = repair_choice(
+            self.rule, choice=choice,
+            unmet=behavior_failed or any(case.status in ("missed", "blocked") for case in report.assessments),
+            severities={issue.severity for issue in report.issues},
+            repeated=before == {item.issue_id for item in report.issues},
+            behavior_change=behavior_change if previous is not None else None,
+        )
+        if pick is None:
+            return None
+        repair, reason = pick
         return Route(target=self.target(exit_node, "repair" if repair else "manual"), reason=reason)
 
 

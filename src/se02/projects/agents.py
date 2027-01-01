@@ -6,6 +6,7 @@ import json
 from se02.domain import ValidationError
 from se02.providers.base import ProjectRequest
 from .changes import apply_edits, checked_text, keys
+from .routing import ScopeError
 
 
 _COMMON = (
@@ -56,7 +57,7 @@ class ProjectAgent:
         for item in values:
             optional = ()
             if field == "reason" and isinstance(item, dict):
-                optional = tuple(k for k in ("line", "severity") if k in item)
+                optional = tuple(k for k in ("line", "severity", "needs_scope", "previous_id") if k in item)
             keys(item, ("path", field, *optional))
             if not isinstance(item["path"], str) or item["path"] not in context["files"]:
                 raise ValidationError("角色返回了未选择的路径。")
@@ -65,8 +66,15 @@ class ProjectAgent:
                 line_count = len(context["files"][item["path"]].splitlines())
                 if type(item["line"]) is not int or not 1 <= item["line"] <= line_count:
                     raise ValidationError("复审行号不在当前文件内。")
-            if "severity" in item and item["severity"] not in ("major", "blocker"):
+            if "severity" in item and item["severity"] not in ("minor", "major", "blocker"):
                 raise ValidationError("复审问题等级无效。")
+            if "needs_scope" in item and type(item["needs_scope"]) is not bool:
+                raise ValidationError("范围标记无效。")
+            if "previous_id" in item and not any(
+                prior["id"] == item["previous_id"] and prior["source"] == "reviewer"
+                and prior.get("path") == item["path"] for prior in context.get("recheck", ())
+            ):
+                raise ValidationError("问题编号不属于该文件上次退回的审查意见。")
 
 
 class ProjectAnalyst(ProjectAgent):
@@ -75,7 +83,8 @@ class ProjectAnalyst(ProjectAgent):
         "Map affected interfaces, definitions and callers. Identify the minimum complete set of files to edit "
         "together to meet the task, including necessary test changes. Read-only context needs no step. "
         "Include each file that must actually change exactly once, including explicit new_paths. "
-        "If the supplied scope cannot meet the task, explain why and return empty steps. "
+        'Only if necessary files are missing, instead return {"summary":"why and which files are needed",'
+        '"steps":[],"requirements":[],"needs_scope":true}. '
         "Use the static dependencies as hints. Map the business rules to the affected definitions, callers "
         "and tests. Include every planned path in at least one rule. Use 1 to 16 rules. "
         'Shape: {"summary":"goal and dependencies","steps":[{"path":"exact path","action":"specific edit"}],'
@@ -87,6 +96,12 @@ class ProjectAnalyst(ProjectAgent):
         fields = ("summary", "steps")
         if isinstance(doc, dict) and "requirements" in doc:
             fields += ("requirements",)
+        if isinstance(doc, dict) and "needs_scope" in doc:
+            keys(doc, ("summary", "steps", "requirements", "needs_scope"))
+            self.text(doc["summary"])
+            if doc["needs_scope"] is not True or doc["steps"] != [] or doc["requirements"] != []:
+                raise ValidationError("缺少授权时请只说明需要哪些文件。")
+            return doc
         keys(doc, fields)
         self.text(doc["summary"])
         self.items(doc["steps"], "action", context)
@@ -135,6 +150,10 @@ class ProjectCoder(ProjectAgent):
         doc = self.request(context)
         keys(doc, ("summary", "changes"))
         self.text(doc["summary"])
+        if self.role == "fixer" and isinstance(doc["changes"], list):
+            for change in doc["changes"]:
+                if isinstance(change, dict) and change.get("path") not in context["repair_targets"]:
+                    raise ScopeError("修复请求涉及本次退回范围以外的文件，整批未应用。")
         updated = apply_edits(context["files"], doc["changes"], secret=self.secret)
         notes = {row["path"]: row["reason"] for row in doc["changes"]}
         if self.role == "coder" and set(notes) != {i["path"] for i in context["plan"]["steps"]}:
@@ -147,7 +166,8 @@ class ProjectFixer(ProjectCoder):
     instructions = (
         "Fix the specific integration, review or patch problems in project.issues. Use the latest files in "
         "project.files. Prior rejected edits were never applied. Preserve good changes. Only change files "
-        "that still need work, also covering any missing plan steps. "
+        "listed in project.repair_targets. Never edit other files. Address the cited issue IDs in reason. "
+        "A later requirement in project.task takes precedence over the original plan. "
     ) + ProjectCoder.edit_rules
 
 
@@ -160,7 +180,11 @@ class ProjectReviewer(ProjectAgent):
         "is empty. For a concrete error use revise and at least one issue with its exact path. "
         'Shape: {"verdict":"pass","summary":"brief conclusion","issues":[]}. '
         'For revise each issue has {"path":"exact path","reason":"specific remaining fix"}. '
-        'Optionally include integer line (1-based on the current file) and severity "major" or "blocker". '
+        'Optionally include integer line (1-based on the current file) and severity "minor", "major" or "blocker". '
+        'Add needs_scope=true on an affected path only if missing files are needed. '
+        'First recheck any project.recheck items, then inspect related modules and all files for regressions. '
+        'For a recurring reviewer issue on that path, include previous_id from project.recheck. '
+        "Later requirements in project.task take precedence over the plan. "
         'Reserve blocker for broken interfaces or incorrect results.'
     )
 
@@ -169,6 +193,9 @@ class ProjectReviewer(ProjectAgent):
         keys(doc, ("verdict", "summary", "issues"))
         self.text(doc["summary"])
         self.items(doc["issues"], "reason", context)
+        prior = [i["previous_id"] for i in doc["issues"] if "previous_id" in i]
+        if len(prior) != len(set(prior)):
+            raise ValidationError("同一个退回问题不能重复引用。")
         if doc["verdict"] not in ("pass", "revise") or (doc["verdict"] == "pass") == bool(doc["issues"]):
             raise ValidationError("复审结论与问题列表不一致。")
         return doc
