@@ -43,7 +43,7 @@ def _annotation(node):
     raise Unsupported
 
 
-def _check(node, depth, loops, comprehensions, parent=None):
+def _check(node, depth, loops, comprehensions, parent=None, *, linked=()):
     if depth > 40:
         raise Limit
     if not isinstance(node, _NODES) and not (comprehensions and isinstance(node, _COMPREHENSIONS)):
@@ -64,6 +64,15 @@ def _check(node, depth, loops, comprehensions, parent=None):
         raise Unsupported
     if isinstance(node, ast.Attribute) and (node.attr not in METHODS or not isinstance(node.ctx, ast.Load)):
         raise Unsupported
+    if isinstance(node, ast.Call) and node in linked:
+        # The project interpreter resolves the callee statically. Validate every argument
+        # with the same expression policy, including arguments nested inside other calls.
+        names = [kw.arg for kw in node.keywords]
+        if None in names or len(set(names)) != len(names) or len(names) + len(node.args) > 4:
+            raise Unsupported
+        for child in [*node.args, *(kw.value for kw in node.keywords)]:
+            _check(child, depth + 1, loops, comprehensions, node, linked=linked)
+        return
     if isinstance(node, ast.Call):
         if node.keywords or not (isinstance(node.func, ast.Attribute)
                                  or isinstance(node.func, ast.Name) and node.func.id in FUNCTIONS):
@@ -77,7 +86,15 @@ def _check(node, depth, loops, comprehensions, parent=None):
             raise Unsupported
         loops += 1
     for child in ast.iter_child_nodes(node):
-        _check(child, depth + 1, loops, comprehensions, node)
+        _check(child, depth + 1, loops, comprehensions, node, linked=linked)
+
+
+def validate_body(fn, *, linked=(), comprehensions=True):
+    for arg in (*fn.args.args, *fn.args.kwonlyargs):
+        _annotation(arg.annotation)
+    _annotation(fn.returns)
+    for statement in fn.body:
+        _check(statement, 1, 0, comprehensions, linked=linked)
 
 
 def parse(source: str, target: str, *, comprehensions: bool = True) -> ast.FunctionDef:
@@ -97,9 +114,5 @@ def parse(source: str, target: str, *, comprehensions: bool = True) -> ast.Funct
             or len(names) != len(set(names)) or len(names) > 4
             or set(names + [target]) & (FUNCTIONS | _TYPES)):
         raise Unsupported
-    for arg in params.args:
-        _annotation(arg.annotation)
-    _annotation(fn.returns)
-    for statement in fn.body:
-        _check(statement, 1, 0, comprehensions)
+    validate_body(fn, comprehensions=comprehensions)
     return fn
