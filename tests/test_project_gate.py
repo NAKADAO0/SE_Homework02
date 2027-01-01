@@ -139,6 +139,28 @@ class ProjectGateTests(unittest.TestCase):
         with self.assertRaises(ApiError):
             self.jobs.download(supplied["id"])
 
+    def test_partially_removed_evidence_cannot_turn_a_checked_run_into_an_unchecked_run(self):
+        row = self.run_job({"example": True})
+        for corruption in ("removed", "unresolved", "manual", "source"):
+            with self.subTest(corruption=corruption):
+                changed = deepcopy(row)
+                final = changed["steps"][-1]
+                if corruption == "removed":
+                    del changed["acceptance"], changed["acceptance_sha256"]
+                elif corruption == "unresolved":
+                    final["items"] = changed["steps"][2]["items"]
+                elif corruption == "manual":
+                    final["route"]["target"] = "manual"
+                else:
+                    final["trace"]["source_sha256"] = "0" * 64
+                self.jobs.save(changed)
+                with self.assertRaises(ApiError):
+                    self.jobs.download(row["id"])
+                with self.assertRaises(ApiError):
+                    self.jobs.download_file(row["id"], 0)
+        self.jobs.save(row)
+        self.assertTrue(self.jobs.download(row["id"]))
+
     def test_old_approved_records_still_open(self):
         row = self.run_job(upload())
         self.assertEqual(row["status"], "succeeded", row["summary"])

@@ -68,10 +68,15 @@ def _check_download(path, size, checksum):
 
 
 def _check_project_cases(row, package):
+    final = row["steps"][-1]
+    evidence = final.get("acceptance")
     if "acceptance" not in row and "acceptance_sha256" not in row:
+        # Older projects have no evidence. A partially removed contract is not a legacy record.
+        if evidence is not None and evidence["status"] != "not_configured":
+            raise ValueError
         return
-    evidence = row["steps"][-1]["acceptance"]
-    if (evidence["status"] != "passed" or evidence["total"] != evidence["passed"]
+    if (not evidence or evidence["source_sha256"] != final["trace"]["source_sha256"]
+            or evidence["status"] != "passed" or evidence["total"] != evidence["passed"]
             or not evidence["total"] or evidence["suite_sha256"] != row["acceptance_sha256"]):
         raise ValueError
     if not package:
@@ -187,7 +192,8 @@ class ProjectStore:
                 if row["status"] == "succeeded":
                     final = row["steps"][-1]
                     if (not details or final["role"] != "reviewer" or final["model_verdict"] != "pass"
-                            or final["status"] != "pass" or final["local"]):
+                            or final["status"] != "pass" or final["local"] or final.get("items")
+                            or ("route" in final and final["route"]["target"] != "done")):
                         raise ValueError
                     if with_package:
                         package = _read(folder / "project.zip", 2 * MAX_TOTAL, row["download_sha256"])
