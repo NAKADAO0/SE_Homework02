@@ -9,7 +9,7 @@ FlowReview 可以直接修改一个文件、一组相关文件或整个 ZIP 项�
 | 从题面生成代码 | **在线需求** | 拖拽编排分析和编码的先后顺序，按审查结论决定后续节点 |
 | 不使用密钥体验协作 | **离线示例**或项目页的**运行离线样例** | 固定响应搭配实际工作流、检查和下载 |
 
-[四个角色如何处理 100 元边界](docs/PROJECT_REVIEW.md) · [离线实操](docs/WALKTHROUGH.md) · [单文件与多文件实操](docs/FILE_EXAMPLES.md) · [架构与时序](Design.md) · [命令行说明](docs/CLI_GUIDE.md) · [验收矩阵](docs/ACCEPTANCE.md)
+[四个角色如何处理 100 元边界](docs/PROJECT_REVIEW.md) · [离线实操](docs/WALKTHROUGH.md) · [单文件与多文件实操](docs/FILE_EXAMPLES.md) · [架构与时序](Design.md) · [命令行说明](docs/CLI_GUIDE.md) · [验收矩阵](docs/ACCEPTANCE.md) · [工程笔记](工程笔记/README.md)
 
 ![项目工作台展示运费项目的三份文件差异，订单入口补传会员身份后通过复审](docs/screenshots/project-review.png)
 
