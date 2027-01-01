@@ -1,5 +1,6 @@
 """Choose a bounded next step without changing the user's file selection."""
 
+from copy import deepcopy
 from typing import get_args
 
 from se02.acceptance.evidence import compare_failures
@@ -30,14 +31,15 @@ class ScopeError(ValidationError):
 
 def _targets(issues, files, fallback):
     targets = set()
-    callers = {r.get("path") for r in issues if r["kind"] in ("interface", "import")}
+    blockers = {r.get("path") for r in issues
+                if r["source"] in ("integration", "reviewer") and r["severity"] == "blocker"}
     for issue in issues:
         if issue["source"] == "patch":
             targets.update(fallback)
         elif issue["source"] == "acceptance":
             chain = {issue["path"], *issue["affected"]}
-            # Repair a concrete broken call before editing other modules on its path.
-            targets.update((callers & chain or chain) if issue["kind"] == "runtime" else chain)
+            # Prefer a specifically identified defect over an entire observed call chain.
+            targets.update(blockers & chain or chain)
         else:
             targets.add(issue.get("path"))
     return [p for p in files if p in targets]
@@ -86,7 +88,7 @@ class ProjectRouter:
             if not self.decide:
                 return record("manual", "timeout")
             record("ask", "awaiting")
-            choice = self.decide(repairs + 1, step["route"], files)
+            choice = self.decide(repairs + 1, deepcopy(step["route"]), dict(files))
             if choice not in ("repair", "manual", "timeout"):
                 raise ValidationError("人工选择无效。")
         repair, reason = repair_choice(

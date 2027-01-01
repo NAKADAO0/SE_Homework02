@@ -141,6 +141,33 @@ class ProjectRoutingTests(unittest.TestCase):
                 run(script, **options)
             self.assertEqual(script.requests, [])
 
+    def test_confirmed_callee_defect_does_not_authorize_rewriting_its_caller(self):
+        from test_project_acceptance import FEES, ORDER, SOURCE, contract
+        files = {p: SOURCE[p].replace(">= 100", ">= 90") for p in (ORDER, FEES)}
+        plan = dict(summary="更新运费", steps=[dict(path=FEES, action="满 100 元免邮")])
+        wrong = changes(patch(FEES, ">= 90", "> 100"))
+        revise = dict(verdict="revise", summary="退回", issues=[
+            dict(path=FEES, severity="blocker", reason="100 元边界处理错误")])
+        script = Script(plan, wrong, revise, changes(patch(FEES, "> 100", ">= 100")), PASS)
+        job = ProjectWorkflow(script).run("满 100 元免邮", files, max_repairs=2, acceptance=contract())
+        self.assertEqual(job.steps[2]["route"]["targets"], [FEES])
+        self.assertEqual(job.steps[-1]["recheck"]["related"], [ORDER])
+        self.assertEqual(job.steps[-1]["recheck"]["targets"], [FEES])
+        self.assertEqual(script.requests[3].context["repair_targets"], [FEES])
+        self.assertEqual(job.status, "succeeded")
+
+    def test_no_user_decision_can_mutate_a_live_snapshot(self):
+        def choose(version, route, files):
+            files["fees.py"] = "corrupted"
+            route["targets"].append("fees.py")
+            return "repair"
+
+        script = Script(PLAN, changes(RATE, CLIENT), failure(), changes(patch("store.py", "price", "value")), PASS)
+        job = run(script, rule="ask", decide=choose)
+        self.assertEqual(job.steps[2]["route"]["targets"], ["store.py"])
+        self.assertIn("n * unit", job.changes["fees.py"])
+        self.assertEqual(job.status, "succeeded")
+
     def test_bad_reference_does_not_close_someone_elses_issue(self):
         for issue in (failure(previous_id="I500"), failure(previous_id=""), failure(needs_scope=1)):
             with self.assertRaises(ValidationError):
