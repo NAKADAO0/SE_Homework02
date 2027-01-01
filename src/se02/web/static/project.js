@@ -19,6 +19,17 @@ let config = {}, upload = null, busy = false, sampleTask = "";
 let session = 0, current = null, localJob = null, timer;
 let delta = null, position = 0, diffRequest = 0, view = "diff";
 
+const reviewUI = createProjectReview({
+  byId, node, notice, sync: syncForm,
+  answer: (id, data) => request(endpoint + "/" + id + "/decision", data),
+  openDiff: async index => {
+    view = "diff";
+    const run = current;
+    await changeFile(index);
+    if (run === current) byId("diff-code").focus();
+  }
+});
+
 function node(tag, name = "", text = "") {
   const item = document.createElement(tag);
   item.className = name;
@@ -77,6 +88,8 @@ function syncForm() {
       " / " + size(cap.context) + (additions.length ? " · 允许新增 " + additions.length + " 个" : "");
     e.classList.toggle("invalid", !!warning);
   }
+  const caseWarning = reviewUI.checkForm(new Set([...chosen, ...additions]), Number(byId("project-limit").value));
+  warning = warning || caseWarning;
   const info = byId("send-notice");
   info.classList.toggle("invalid", !!warning);
   const calls = 3 + 2 * Number(byId("project-limit").value);
@@ -92,6 +105,7 @@ function setBusy(value) {
   for (const id of ["choose-project", "load-example", "project-demo", "open-projects",
     "project-task", "project-limit", "new-paths"]) byId(id).disabled = busy;
   byId("scope").inert = busy;
+  byId("collaboration-settings").inert = busy;
   syncForm();
 }
 
@@ -200,6 +214,10 @@ async function preview(files, {example = false, append = false} = {}) {
   const prior = append ? upload : null;
   if (!append) {
     if (upload || example) byId("new-paths").value = "";
+    if (example) {
+      byId("project-cases").value = "";
+      byId("project-amendment").value = "";
+    }
     clearUpload();
   }
   try {
@@ -391,6 +409,7 @@ function showSteps(row) {
   const details = byId("step-details");
   const intro = node("section");
   intro.append(node("strong", "", "修改目标"), node("p", "", row.task));
+  if (row.change_request) intro.append(node("p", "", "初稿后补充要求  " + row.change_request));
   if (row.additions.length) intro.append(node("p", "", "允许新增 " + row.additions.join("、")));
   steps.replaceChildren();
   details.replaceChildren(intro);
@@ -408,11 +427,14 @@ function showSteps(row) {
     content.append(node("strong", "", order + " " + title), node("p", "", step.summary || "正在处理…"));
     step.items.forEach((entry, i) => {
       const line = node("p");
+      if (entry.id) line.append(node("strong", "", entry.id + " · "));
       if (i < (step.local?.length || 0)) line.append("本机检查 · ");
       if (entry.path) line.append(node("code", "", entry.path));
       line.append(entry.action || entry.reason);
       content.append(line);
     });
+    if (step.addresses?.length) content.append(node("p", "", "本轮处理  " + step.addresses.join(" · ")));
+    if (step.route) content.append(node("p", "", step.route.detail));
     details.append(content);
   });
 }
@@ -420,20 +442,21 @@ function showSteps(row) {
 function updateResult(row) {
   current = row;
   byId("result-name").textContent = row.filename;
-  byId("project-status").textContent = states[row.status];
+  byId("project-status").textContent = row.pending_decision ? "等待确认" : states[row.status];
   byId("project-status").dataset.state = row.status;
   byId("result-count").textContent = [displayModel(row), row.count + " 个原文件", "选中 " + row.selected + " 个",
     "已返工 " + row.repairs + " / " + row.max_repairs + " 次"].join(" · ");
   byId("project-summary").textContent = row.summary;
   showSteps(row);
+  reviewUI.render(row);
   downloadButton.disabled = !ready(row);
   fileButton.hidden = singleResult(row);
   byId("download-label").textContent = singleResult(row) ? "下载修改稿" :
     ["single", "multiple"].includes(row.source_kind) ? "下载全部文件 (ZIP)" : "下载完整项目";
   const retry = row.status === "failed" || row.status === "needs_attention";
   byId("project-retry").hidden = !retry || localJob !== row.id || !upload;
-  byId("review-note").textContent = (retry ? "此次结果未通过，不能下载。可在协作详情中查看原因。" : "") +
-    "本机对所选 Python 文件进行语法与部分直接调用检查，并解析修改的 JSON 和 TOML。不会执行上传的程序，请在使用前自行验证。";
+  byId("review-note").textContent = (retry ? "此次结果未通过，不能下载。可查看协作详情与复审依据。" : "") +
+    "本机检查 Python 语法和部分直接调用，解析 JSON 与 TOML。独立用例只支持受限的 Python 纯函数。请在可信环境核对完整项目。";
   if (!active(row.status)) showChanges(row);
 }
 
@@ -448,6 +471,7 @@ function switchPage(id) {
   ++diffRequest;
   clearTimeout(timer);
   current = delta = null;
+  reviewUI.reset();
   view = "diff";
   notice();
   byId("project-intake").hidden = !!id;
@@ -491,6 +515,7 @@ async function start(demo) {
       files: upload.files.filter(f => chosen.has(f.path)).map(f => f.path),
       max_repairs: Number(byId("project-limit").value)
     };
+    Object.assign(body, reviewUI.payload(demo));
     byId("send-notice").textContent = "正在校验并创建任务…";
     const job = await request(endpoint, body);
     if (!demo) localJob = job.id;
@@ -536,6 +561,7 @@ function newProject() {
   clearUpload();
   byId("project-form").reset();
   byId("add-files").open = false;
+  reviewUI.clear();
   syncForm();
 }
 
@@ -551,7 +577,8 @@ async function discard(row) {
 }
 
 async function refreshRecords() {
-  const {projects, sample_task} = await request(endpoint);
+  const {projects, sample_task, sample_acceptance} = await request(endpoint);
+  reviewUI.setSample(sample_acceptance);
   sampleTask = sample_task;
   byId("history-count").textContent = projects.length;
   const list = byId("record-list");

@@ -185,6 +185,7 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
                         "/styles.css": ("styles.css", "text/css; charset=utf-8"),
                         "/project": ("project.html", "text/html; charset=utf-8"),
                         "/project.js": ("project.js", "text/javascript; charset=utf-8"),
+                        "/project-review.js": ("project-review.js", "text/javascript; charset=utf-8"),
                         "/project.css": ("project.css", "text/css; charset=utf-8"),
                         "/designer.css": ("designer.css", "text/css; charset=utf-8"),
                         "/parallel.js": ("parallel.js", "text/javascript; charset=utf-8"),
