@@ -19,12 +19,12 @@ class CaseResult(Contract):
     actual_json: str | None = None
 
 
-def _case(fn, data, item):
+def check_case(frame_factory, data, item):
     def result(status, reason, actual=None):
         return CaseResult(case_id=item["id"], status=status, reason=reason, actual_json=actual)
 
     try:
-        frame = Frame(fn, item["args"])
+        frame = frame_factory()
         value = frame.run()
         if not supported(value):
             raise Unsupported
@@ -60,5 +60,5 @@ def evaluate(source: str, suite: Suite, *, engine="bounded-python-v2") -> tuple[
     except (SyntaxError, ValueError):
         reason = "syntax"
     else:
-        return tuple(_case(fn, data, item) for item in data["cases"])
+        return tuple(check_case(lambda row=item: Frame(fn, row["args"]), data, item) for item in data["cases"])
     return tuple(CaseResult(case_id=item["id"], status="blocked", reason=reason) for item in data["cases"])

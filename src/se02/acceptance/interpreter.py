@@ -20,9 +20,10 @@ class _Continue(Exception):
 
 
 class Frame:
-    def __init__(self, fn: ast.FunctionDef, args: list):
+    def __init__(self, fn: ast.FunctionDef, args: list, *, bindings=None):
         self.body = fn.body
-        self.names = dict(zip((arg.arg for arg in fn.args.args), args, strict=True))
+        self.names = (dict(zip((arg.arg for arg in fn.args.args), args, strict=True))
+                      if bindings is None else dict(bindings))
         self.inputs = [arg for arg in args if type(arg) is list]
         self.wrote_input = False
         self.steps = 10_000

@@ -519,4 +519,5 @@ class JobManager:
         with self._lock:
             self._closed = True
         self.decisions.close()
+        self.projects.decisions.close()
         self._executor.shutdown(wait=True, cancel_futures=False)

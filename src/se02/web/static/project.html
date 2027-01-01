@@ -6,6 +6,7 @@
   <title>FlowReview · 文件与项目修改</title>
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/project.css">
+  <script defer src="/project-review.js"></script>
   <script defer src="/project.js"></script>
 </head>
 <body>
@@ -79,6 +80,40 @@
             </div>
           </div>
         </div>
+        <details id="collaboration-settings" class="project-options">
+          <summary>分流与独立验收 <span id="option-brief"></span></summary>
+          <div class="options-grid">
+            <div class="request-area">
+              <label for="project-rule">退回后的处理</label>
+              <select id="project-rule">
+                <option value="progress">按修复进展决定</option>
+                <option value="ask">每轮人工确认</option>
+                <option value="blocker">仅有阻断问题时修复</option>
+                <option value="major">重大或阻断问题时修复</option>
+                <option value="unmet">业务用例未通过时修复</option>
+                <option value="always">有剩余次数就修复</option>
+              </select>
+              <p id="rule-help" class="notice"></p>
+              <label for="project-amendment">初稿后补充要求（可选）</label>
+              <textarea id="project-amendment" maxlength="3000" rows="3"
+                placeholder="初稿完成后交给复审和修复角色。与原目标冲突时优先采用补充要求。"></textarea>
+              <p class="notice">补充要求会发给模型，不会扩大文件范围。离线样例仅采用所选分流规则，使用固定目标和 6 条用例。</p>
+            </div>
+            <div class="request-area">
+              <div class="case-actions">
+                <label for="project-cases">独立业务用例（可选）</label>
+                <input id="case-file" type="file" accept=".json,application/json" hidden>
+                <button type="button" class="light" id="load-cases">导入 JSON</button>
+                <button type="button" class="plain" id="sample-cases">运费示例</button>
+                <button type="button" class="plain" id="clear-cases">清空</button>
+              </div>
+              <textarea id="project-cases" maxlength="16384" rows="7" spellcheck="false" aria-describedby="case-help"
+                placeholder='{"targets":[{"path":"price.py","function":"total","cases":[{"id":"edge","args":[100],"expected":100}]}]}'></textarea>
+              <p id="case-help" class="notice" role="status"></p>
+              <p class="notice">仅在本机对所选 Python 纯函数求值。用例和期望值留在本机记录中。未通过或无法求值时不开放下载。</p>
+            </div>
+          </div>
+        </details>
         <p id="send-notice" class="notice" role="status">预览只在本机进行。开始协作后，所选文件和需求会发送给已配置的模型。</p>
       </form>
       <section id="scope" class="card" aria-labelledby="scope-title" hidden>
@@ -98,10 +133,10 @@
       <section aria-labelledby="role-title" id="intro-steps">
         <h2 id="role-title">Agent 如何协作</h2>
         <ol class="role-grid">
-          <li><b>01</b><div><strong>需求分析</strong><p>梳理依赖，列出修改计划</p></div></li>
+          <li><b>01</b><div><strong>需求分析</strong><p>关联业务规则、定义和调用方</p></div></li>
           <li><b>02</b><div><strong>跨文件编码</strong><p>对同一份项目应用整批修改</p></div></li>
-          <li><b>03</b><div><strong>集成复审</strong><p>核对接口、调用方与需求</p></div></li>
-          <li><b>04</b><div><strong>按需修复</strong><p>发现问题时返工并重新审查</p></div></li>
+          <li><b>03</b><div><strong>集成复审</strong><p>并行核对接口、测试和业务用例</p></div></li>
+          <li><b>04</b><div><strong>按需修复</strong><p>定向修复后再次复审</p></div></li>
         </ol>
       </section>
     </section>
@@ -125,6 +160,35 @@
         <ol id="project-steps" aria-label="项目执行步骤"></ol>
         <div id="step-details" hidden></div>
       </section>
+      <section id="approval-panel" class="card" aria-labelledby="approval-title" hidden>
+        <div class="row">
+          <div><h2 id="approval-title">确认本轮修复</h2><p id="approval-scope"></p></div>
+          <div class="buttons">
+            <button class="light" id="decline-repair">转人工处理</button>
+            <button class="primary" id="allow-repair">允许修复一次</button>
+          </div>
+        </div>
+        <p id="approval-time" class="notice"></p>
+        <details id="approval-preview"><summary>查看当前差异</summary><div></div></details>
+      </section>
+      <details id="review-evidence" class="card" hidden>
+        <summary>复审依据 <span id="evidence-summary"></span></summary>
+        <div class="evidence-inner">
+          <div class="review-selector">
+            <select id="review-round" aria-label="复审轮次"></select>
+            <span id="review-route"></span>
+          </div>
+          <p class="notice" id="review-change" hidden></p>
+          <div id="review-branches"></div>
+          <div class="panel-tabs" role="group" aria-label="复审核对项目">
+            <button data-panel="cases">业务用例</button>
+            <button data-panel="issues">问题追踪</button>
+            <button data-panel="rules">需求与修改</button>
+            <button data-panel="links">依赖与测试</button>
+          </div>
+          <div id="evidence-content"></div>
+        </div>
+      </details>
       <section class="review-grid" id="project-review" hidden>
         <aside class="card file-panel">
           <div class="row"><h2>文件变更</h2><span id="change-count"></span></div>

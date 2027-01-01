@@ -16,6 +16,24 @@ _REASONS = {
 }
 
 
+def compare_failures(before, now) -> BehaviorChange | None:
+    """Compare failed case IDs and (status, reason) pairs from the same frozen cases."""
+    if not before and not now:
+        return None
+    if before == now:
+        return "stalled"
+
+    def obstacles(items):
+        # Prefer fewer failures, then fewer blocked cases and runtime errors.
+        statuses = [status for status, _ in items.values()]
+        return len(items), statuses.count("blocked"), statuses.count("error")
+
+    old, new = obstacles(before), obstacles(now)
+    if new == old:
+        return "changed"
+    return "improved" if new < old else "regressed"
+
+
 @dataclass(frozen=True, kw_only=True)
 class Evidence(Contract):
     reviewer: ReviewReport
@@ -58,18 +76,7 @@ class Evidence(Contract):
             return {r.case_id: (r.status, r.reason) for r in results if r.status != "passed"}
 
         before, now = failures(prior.results), failures(self.results)
-        if before == now:
-            return "stalled"
-
-        def obstacles(items):
-            # Prefer fewer failures, then fewer blocked cases and runtime errors.
-            statuses = [status for status, _ in items.values()]
-            return len(items), statuses.count("blocked"), statuses.count("error")
-
-        old, new = obstacles(before), obstacles(now)
-        if new == old:
-            return "changed"
-        return "improved" if new < old else "regressed"
+        return compare_failures(before, now)
 
     def decision(self) -> ReviewReport:
         """Only aggregate failure categories can reach a fixer. Keep private cases local."""

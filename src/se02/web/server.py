@@ -8,7 +8,7 @@ from urllib.parse import quote, urlsplit
 from se02 import __version__
 from .manager import ApiError, ID, JobManager
 from se02.projects.archive import digest
-from se02.projects.example import DEMO_TASK, sample
+from se02.projects.example import DEMO_TASK, sample, sample_acceptance
 
 # A 32 KiB source file can grow sixfold through JSON escaping.
 MAX_BODY = 256 * 1024
@@ -86,7 +86,8 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
         def _project_get(self, path):
             jobs = manager.projects
             if path == "/api/projects":
-                self._json(200, jobs.history() | {"sample_task": DEMO_TASK})
+                self._json(200, jobs.history() | {"sample_task": DEMO_TASK,
+                                                 "sample_acceptance": json.loads(sample_acceptance())})
                 return
             if path == "/api/projects/sample.zip":
                 self._send(200, sample(), "application/zip", filename="shop.zip")
@@ -112,8 +113,9 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
                 path = self._path()
                 if method == 'POST':
                     discard = re.fullmatch(r"/api/projects/([a-f0-9]{32})/discard", path)
+                    decision = re.fullmatch(r"/api/projects/([a-f0-9]{32})/decision", path)
                     upload = path in ("/api/projects", "/api/projects/preview")
-                    if path not in ('/api/runs', '/api/plan') and not upload and not discard:
+                    if path not in ('/api/runs', '/api/plan') and not upload and not discard and not decision:
                         raise ApiError(404,'Not found')
                     if self.headers.get_all('Origin',[]) != ['http://' + host] or self.headers.get_all('X-SE02-Request',[]) != ['1']:
                         raise ApiError(403,'Same-origin JSON request required')
@@ -146,6 +148,8 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
                         if body != {}:
                             raise ApiError(400, "无效的移除请求。")
                         self._json(200, manager.projects.discard(discard[1]))
+                    elif decision:
+                        self._json(200, manager.projects.answer(decision[1], body))
                     elif path == "/api/projects/preview":
                         self._json(200, manager.projects.preview(body))
                     elif path == "/api/projects":
@@ -181,6 +185,7 @@ def make_server(host='127.0.0.1', port=8763, manager=None, *, static_dir=None):
                         "/styles.css": ("styles.css", "text/css; charset=utf-8"),
                         "/project": ("project.html", "text/html; charset=utf-8"),
                         "/project.js": ("project.js", "text/javascript; charset=utf-8"),
+                        "/project-review.js": ("project-review.js", "text/javascript; charset=utf-8"),
                         "/project.css": ("project.css", "text/css; charset=utf-8"),
                         "/designer.css": ("designer.css", "text/css; charset=utf-8"),
                         "/parallel.js": ("parallel.js", "text/javascript; charset=utf-8"),

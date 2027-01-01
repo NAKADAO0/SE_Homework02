@@ -83,6 +83,9 @@ class DecisionInbox:
         self._closed = False
 
     def wait(self, job_id, report, code):
+        return self.wait_for(job_id, code.version, report.to_dict(), code.source)
+
+    def wait_for(self, job_id, version, report, source=""):
         with self._changed:
             if self._closed:
                 return "timeout"
@@ -90,7 +93,7 @@ class DecisionInbox:
                 raise ValidationError("Another decision is already pending")
             deadline = monotonic() + self.timeout
             self._pending = {"id": job_id, "ticket": uuid4().hex, "deadline": deadline, "choice": None,
-                             "version": code.version, "report": report.to_dict(), "source": code.source}
+                             "version": version, "report": report, "source": source}
             try:
                 self._changed.wait_for(lambda: self._closed or self._pending["choice"] is not None,
                                        timeout=max(0, deadline - monotonic()))

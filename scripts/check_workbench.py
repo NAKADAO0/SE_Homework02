@@ -662,6 +662,85 @@ def check_project(browser):
             page.close()
 
 
+def check_project_review(browser):
+    from se02.projects.example import ExampleProvider, sample_acceptance
+
+    errors = []
+    with tempfile.TemporaryDirectory() as work, local_server(work, upload=False, factory=ExampleProvider) as url:
+        page = browser.new_page(viewport={"width": 390, "height": 844}, locale="zh-CN")
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(url + "/")
+                   else route.abort())
+        q = page.locator
+
+        def fits():
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+        try:
+            page.goto(url + "/project")
+            q("#load-example").click()
+            expect(q("#project-submit")).to_be_enabled()
+            q("#collaboration-settings summary").click()
+            expect(q("#project-rule option")).to_have_count(6)
+            q("#project-cases").fill("bad JSON")
+            expect(q("#project-submit")).to_be_disabled()
+            q("#sample-cases").click()
+            expect(q("#case-help")).to_contain_text("6 条")
+            q("#clear-cases").click()
+            expect(q("#project-cases")).to_have_value("")
+            q("#case-file").set_input_files(dict(name="shop.json", mimeType="application/json",
+                                                 buffer=sample_acceptance().encode()))
+            expect(q("#case-help")).to_contain_text("6 条")
+            q("#project-rule").select_option("ask")
+            fits()
+            q("#project-submit").click()
+            expect(q("#approval-panel")).to_be_visible()
+            expect(q("#approval-panel")).to_contain_text("shop/order.py")
+            expect(q("#project-download")).to_be_disabled()
+            q("#approval-preview summary").click()
+            expect(q("#approval-preview")).to_contain_text("def shipping_fee")
+            fits()
+            page.reload()
+            expect(q("#approval-panel")).to_be_visible()
+            q("#allow-repair").click()
+            expect(q("#project-status")).to_have_text("复审通过")
+            expect(q("#approval-panel")).to_be_hidden()
+            expect(q("#review-evidence summary")).to_contain_text("6 / 6")
+            q("#review-evidence summary").click()
+            expect(q("#review-branches > *")).to_have_count(4)
+            q('[data-panel="cases"]').click()
+            expect(q("#evidence-content")).to_contain_text("threshold")
+            expect(q("#evidence-content")).to_contain_text("100")
+            q('[data-panel="rules"]').click()
+            expect(q("#evidence-content")).to_contain_text("R01")
+            expect(q("#evidence-content")).to_contain_text("order_total")
+            q('[data-panel="links"]').click()
+            expect(q("#evidence-content")).to_contain_text("member")
+            expect(q("#evidence-content")).to_contain_text("4 处断言")
+            q('[data-panel="issues"]').click()
+            expect(q("#evidence-content")).to_contain_text("已解决")
+            expect(q("#review-route")).to_contain_text("复查")
+            fits()
+            q("#review-round").select_option("0")
+            expect(q("#review-route")).to_contain_text("已确认")
+            expect(q("#evidence-content")).to_contain_text("I001")
+            q('#evidence-content button[data-path="shop/order.py"]').first.click()
+            expect(q("#diff-path")).to_have_text("shop/order.py")
+            fits()
+            page.set_viewport_size({"width": 1360, "height": 920})
+            q("#project-new").click()
+            q("#collaboration-settings summary").click()
+            q("#project-rule").select_option("ask")
+            q("#project-demo").click()
+            q("#decline-repair").click()
+            expect(q("#project-status")).to_have_text("待人工处理")
+            expect(q("#project-download")).to_be_disabled()
+            expect(q("#changes-list button")).to_have_count(3)
+            assert not errors, errors
+        finally:
+            page.close()
+
+
 def run(browser, upload):
     errors = []
     with tempfile.TemporaryDirectory() as work, local_server(work, upload=upload) as url:
@@ -700,6 +779,7 @@ if __name__ == "__main__":
             run(browser, upload=False)
             run(browser, upload=True)
             check_project(browser)
+            check_project_review(browser)
             check_direct_files(browser)
             print("Offline scenarios, versioned downloads, history and upload checks passed.")
         finally:

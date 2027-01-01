@@ -32,6 +32,16 @@ _ACTIONS = {FEES: "按金额和会员身份计算运费。", ORDER: "给订单�
             TEST: "覆盖免邮边界和会员订单。"}
 
 
+def sample_acceptance():
+    """Six independent customer outcomes, kept out of the model request."""
+    rows = (
+        ("zero", 0, 8), ("regular", 40, 48), ("below", 99, 107),
+        ("threshold", 100, 100), ("above", 101, 101))
+    cases = [dict(id=name, args=[amount], expected=price) for name, amount, price in rows]
+    cases.append(dict(id="member", args=[30], kwargs={"member": True}, expected=30))
+    return json.dumps({"targets": [dict(path=ORDER, function="order_total", cases=cases)]})
+
+
 def sample() -> bytes:
     buf = BytesIO()
     with ZipFile(buf, "w") as archive:

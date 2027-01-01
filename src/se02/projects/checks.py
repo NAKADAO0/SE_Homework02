@@ -7,6 +7,8 @@ import json
 from pathlib import PurePosixPath
 import tomllib
 
+from .links import direct_call, imports, is_test_path, module_name
+
 
 def _signature(node):
     if node.decorator_list:
@@ -30,7 +32,6 @@ def _signature(node):
 
 @dataclass
 class _Module:
-    name: tuple
     tree: ast.Module
     exports: dict
     dynamic: bool
@@ -41,7 +42,6 @@ class _Module:
         # Syntax such as a repeated keyword or a top-level return survives AST parsing.
         # Validate the module without running the resulting code.
         compile(tree, "<project>", "exec", dont_inherit=True)
-        parts = PurePosixPath(path).with_suffix("").parts
         exports, dynamic = {}, False
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -57,84 +57,98 @@ class _Module:
                 for item in node.names:
                     dynamic |= item.name == "*"
                     exports[item.asname or item.name.split(".")[0]] = None
-        return cls(parts[:-1] if parts[-1] == "__init__" else parts, tree, exports, dynamic)
+        return cls(tree, exports, dynamic)
 
 
-def _resolve(modules, name, relative=0, caller=""):
-    parts = tuple(name.split(".")) if name else ()
-    if relative:
-        parent = PurePosixPath(caller).parent.parts
-        if relative > len(parent):
-            return None
-        parts = parent[:len(parent) + 1 - relative] + parts
-    if not parts:
-        return None
-    matches = [path for path, mod in modules.items()
-               if (mod.name == parts if relative else mod.name[-len(parts):] == parts)]
-    return matches[0] if len(matches) == 1 else None
+@dataclass
+class Inspection:
+    findings: list
+    links: list
 
 
-def _dependencies(path, module, modules):
-    """Check explicit imports and direct, unambiguous calls with known arity."""
-    imported, aliases = {}, {}
-    for node in module.tree.body:
-        if isinstance(node, ast.ImportFrom):
-            dest = _resolve(modules, node.module, node.level, path)
-            for item in node.names:
-                if item.name == "*":
+def _expecting_type_error(path, tree):
+    """Only the direct, single call of a unittest TypeError check is a negative example."""
+    if not is_test_path(path) or not any(
+        isinstance(node, ast.Import) and any(i.name == "unittest" and not i.asname for i in node.names)
+        for node in tree.body
+    ):
+        return
+    for cls in tree.body:
+        if not isinstance(cls, ast.ClassDef) or not any(
+            isinstance(base, ast.Attribute) and base.attr == "TestCase"
+            and isinstance(base.value, ast.Name) and base.value.id == "unittest" for base in cls.bases
+        ):
+            continue
+        for method in cls.body:
+            if not isinstance(method, ast.FunctionDef) or not method.name.startswith("test"):
+                continue
+            for stmt in method.body:
+                if not isinstance(stmt, ast.With) or len(stmt.items) != 1 or len(stmt.body) != 1:
                     continue
-                name = item.asname or item.name
-                nested = _resolve(modules, ".".join(filter(None, (node.module, item.name))), node.level, path)
-                if nested:
-                    aliases[name] = nested
-                elif dest:
-                    target = modules[dest]
-                    if item.name not in target.exports and not target.dynamic:
-                        yield f"{dest} 中未找到导入的 {item.name}。"
-                    else:
-                        imported[name] = (dest, item.name)
-        elif isinstance(node, ast.Import):
-            for item in node.names:
-                dest = _resolve(modules, item.name)
-                if dest:
-                    aliases[item.asname or item.name] = dest
+                guard, body = stmt.items[0].context_expr, stmt.body[0]
+                if (isinstance(guard, ast.Call) and isinstance(guard.func, ast.Attribute)
+                        and isinstance(guard.func.value, ast.Name) and guard.func.value.id == "self"
+                        and guard.func.attr == "assertRaises" and len(guard.args) == 1
+                        and isinstance(guard.args[0], ast.Name) and guard.args[0].id == "TypeError"
+                        and isinstance(body, ast.Expr) and isinstance(body.value, ast.Call)):
+                    yield body.value
+
+
+def _dependencies(path, module, modules, names, definitions, inspection):
+    """Bind direct calls to signatures and preserve evidence for each selected caller."""
+    bindings = {}
+    for node in module.tree.body:
+        for alias, target, name in imports(path, node, names):
+            if not target or name == "*":
+                continue
+            dest = modules[target]
+            if name and name not in dest.exports and not dest.dynamic:
+                inspection.findings.append(dict(path=path, line=node.lineno, kind="import",
+                                                target=target, symbol=name[:128],
+                                                reason=f"{target} 中未找到导入的 {name[:128]}。"))
+            else:
+                bindings[alias] = target, name
+
+    expected = set(_expecting_type_error(path, module.tree))
     for call in ast.walk(module.tree):
-        if not isinstance(call, ast.Call) or any(isinstance(a, ast.Starred) for a in call.args):
+        if not isinstance(call, ast.Call):
             continue
-        if any(kw.arg is None for kw in call.keywords):
+        reference = direct_call(call.func, bindings)
+        if not reference:
             continue
-        fn = call.func
-        if isinstance(fn, ast.Name) and fn.id in imported:
-            dest, name = imported[fn.id]
-        elif isinstance(fn, ast.Attribute):
-            pieces, parent = [], fn.value
-            while isinstance(parent, ast.Attribute):
-                pieces.append(parent.attr)
-                parent = parent.value
-            if not isinstance(parent, ast.Name):
-                continue
-            alias = ".".join([parent.id, *reversed(pieces)])
-            if alias not in aliases:
-                continue
-            dest, name = aliases[alias], fn.attr
-            if name not in modules[dest].exports and not modules[dest].dynamic:
-                yield f"{dest} 中未找到调用的 {name}。"
-        else:
-            continue
-        signature = modules[dest].exports.get(name)
-        if signature is not None:
+        target, name = reference
+        dest = modules[target]
+        signature = dest.exports.get(name)
+        status, problem = "unknown", None
+        keywords = [kw.arg for kw in call.keywords]
+        if name not in dest.exports and not dest.dynamic:
+            status, problem = "missing", f"{target} 中未找到调用的 {name[:128]}。"
+        elif (signature is not None and None not in keywords
+              and not any(isinstance(a, ast.Starred) for a in call.args)):
             try:
-                signature.bind(*([None] * len(call.args)), **{kw.arg: None for kw in call.keywords})
+                signature.bind(*([None] * len(call.args)), **dict.fromkeys(keywords))
+                status = "matched"
             except TypeError:
-                yield f"调用 {dest} 的 {name} 时，实参与函数签名不匹配。"
+                if call in expected:
+                    status = "expected_error"
+                else:
+                    status, problem = "mismatch", f"调用 {target} 的 {name[:128]} 时，实参与函数签名不匹配。"
+        if problem:
+            inspection.findings.append(dict(path=path, line=call.lineno, kind="interface",
+                                            target=target, symbol=name[:128], reason=problem))
+        inspection.links.append(dict(caller=path, line=call.lineno, target=target, name=name,
+                                     definition=definitions.get((target, name)), signature=status,
+                                     parameters=list(signature.parameters) if signature else [],
+                                     positional=len(call.args), keywords=keywords))
 
 
 def _reject_constant(_):
     raise ValueError("Non-standard JSON constant")
 
 
-def _scan(files):
-    parsed, issues = {}, set()
+def inspect_sources(files):
+    parsed = {}
+    inspection = Inspection([], [])
     for path, text in files.items():
         ext = PurePosixPath(path).suffix.lower()
         try:
@@ -147,14 +161,26 @@ def _scan(files):
         except (ValueError, SyntaxError, OverflowError, RecursionError) as exc:
             line = getattr(exc, "lineno", None)
             location = f"第 {line} 行" if line else "文件"
-            issues.add((path, f"{location}无法解析，请检查 {ext} 语法。"))
+            inspection.findings.append(dict(path=path, line=line, kind="syntax",
+                                            reason=f"{location}无法解析，请检查 {ext} 语法。"))
+    names = {path: module_name(path) for path in parsed}
+    definitions = {(path, node.name): node.lineno for path, module in parsed.items()
+                   for node in module.tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
     for path, module in parsed.items():
-        issues.update((path, reason) for reason in _dependencies(path, module, parsed))
-    return issues
+        _dependencies(path, module, parsed, names, definitions, inspection)
+    inspection.links.sort(key=lambda row: (row["caller"], row["line"], row["target"], row["name"]))
+    return inspection
+
+
+def inspect_candidate(original, updated, baseline):
+    after = inspect_sources(updated)
+    before = {(row["path"], row["reason"]) for row in baseline.findings}
+    after.findings = [row for row in after.findings if original.get(row["path"]) != updated.get(row["path"])
+                      or (row["path"], row["reason"]) not in before]
+    return after
 
 
 def integration_checks(original, updated):
-    before = _scan(original)
-    issues = _scan(updated)
-    return [{"path": p, "reason": message} for p, message in sorted(issues)
-            if (p, message) not in before or original.get(p) != updated.get(p)][:20]
+    findings = inspect_candidate(original, updated, inspect_sources(original)).findings
+    return [{"path": path, "reason": message} for path, message in
+            sorted({(r["path"], r["reason"]) for r in findings})[:20]]

@@ -126,4 +126,4 @@ print(checks, "prices passed")
 
 本次输出 `4006 prices passed`，即 2,003 个时长分别检查两种身份。另检验所有未传 `member` 的旧调用。若复审未通过，工作台会保留可查看的有效差异，下载仍然关闭。可从“协作详情”定位需要补充的文件或条件。
 
-[文件范围和隐私说明](PROJECTS.md) · [离线实操](WALKTHROUGH.md) · [验收矩阵](ACCEPTANCE.md) · [返回首页](../README.md)
+[初稿后修改要求的实测案例](PROJECT_REVIEW.md) · [文件范围和隐私说明](PROJECTS.md) · [离线实操](WALKTHROUGH.md) · [验收矩阵](ACCEPTANCE.md) · [返回首页](../README.md)
