@@ -10,9 +10,11 @@ from se02.domain import ProviderError, ValidationError
 from se02.domain.base import utc_now
 from se02.projects.acceptance import ProjectSuite
 from se02.projects.archive import LIMITS, ProjectZip, digest, selection
-from se02.projects.changes import checked_text, keys
+from se02.projects.changes import checked_text, file_delta, keys
 from se02.projects.example import DEMO_FILES, DEMO_TASK, ExampleProvider, sample, sample_acceptance
+from se02.projects.routing import validate_options
 from se02.projects.workflow import ProjectWorkflow
+from .designer import DecisionInbox
 from .errors import ApiError
 from .project_store import ProjectStore
 
@@ -53,6 +55,7 @@ class ProjectJobs(ProjectStore):
     def __init__(self, root, settings):
         super().__init__(root)
         self.settings = settings
+        self.decisions = DecisionInbox()
 
     def preview(self, body):
         try:
@@ -68,7 +71,12 @@ class ProjectJobs(ProjectStore):
         try:
             if not isinstance(body, dict):
                 raise ValidationError("无效的项目任务。")
-            optional = tuple(key for key in ("acceptance",) if key in body)
+            allowed = ("acceptance", "rule")
+            if body.get("example") is not True:
+                allowed += ("change_request",)
+            optional = tuple(key for key in allowed if key in body)
+            rule, change = body.get("rule", "progress"), body.get("change_request")
+            validate_options(rule, change, self.settings.api_key)
             if body.get("example") is True:
                 keys(body, ("example", *optional))
                 raw = sample()
@@ -105,7 +113,9 @@ class ProjectJobs(ProjectStore):
             row = dict(id=uuid4().hex, created_at=utc_now().isoformat(), mode=mode, model=model,
                        filename=name, task=task, status="pending", input_sha256=fingerprint, source_kind=kind,
                        count=len(archive.catalog()), selected=len(files), additions=additions,
-                       summary="等待开始", max_repairs=limit, repairs=0, files=[], steps=[])
+                       summary="等待开始", max_repairs=limit, repairs=0, files=[], steps=[], rule=rule)
+            if change:
+                row["change_request"] = change
             if "acceptance" in body or mode == "demo":
                 raw_cases = body["acceptance"] if "acceptance" in body else sample_acceptance()
                 suite = ProjectSuite.parse(raw_cases, scope, self.settings.api_key)
@@ -115,7 +125,28 @@ class ProjectJobs(ProjectStore):
         except ValidationError as error:
             raise ApiError(400, str(error)) from None
 
+    def snapshot(self, ident):
+        row = super().snapshot(ident)
+        if row["status"] == "running":
+            decision = self.decisions.view(ident)
+            if decision:
+                row["pending_decision"] = decision
+        return row
+
+    def answer(self, ident, body):
+        try:
+            keys(body, ("ticket", "choice"))
+            self.decisions.answer(ident, body["ticket"], body["choice"])
+            return {"id": ident}
+        except ValidationError as error:
+            raise ApiError(400, str(error)) from None
+
     def _execute(self, row, archive, scope, factory):
+        def decide(version, route, files):
+            changes = [dict(path=p, **file_delta(scope[p], text)) for p, text in files.items()
+                       if scope[p] != text]
+            return self.decisions.wait_for(row["id"], version, route | {"changes": changes})
+
         def progress(steps):
             row.update(status="running", steps=steps, summary="正在处理项目",
                        repairs=sum(step["role"] == "fixer" for step in steps))
@@ -124,7 +155,8 @@ class ProjectJobs(ProjectStore):
         try:
             workflow = ProjectWorkflow(factory(), secret=self.settings.api_key)
             result = workflow.run(row["task"], scope, additions=row["additions"],
-                                  max_repairs=row["max_repairs"], progress=progress, acceptance=row.get("acceptance"))
+                                  max_repairs=row["max_repairs"], progress=progress, acceptance=row.get("acceptance"),
+                                  rule=row["rule"], change_request=row.get("change_request"), decide=decide)
             self.finish(row, archive, scope, result)
             return
         except ValidationError as error:
