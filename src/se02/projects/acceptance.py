@@ -116,6 +116,30 @@ def _evaluate(program, target, case):
     return details
 
 
+def private_findings(evidence):
+    """Group failures without revealing holdout inputs, labels, expected or actual values."""
+    groups = {}
+    for case in evidence["cases"]:
+        if case["status"] != "passed":
+            key = case["path"], case["reason"]
+            groups[key] = groups.get(key, 0) + 1
+    labels = {"mismatch": "返回值或类型不符", "mutation": "修改了输入", "alias": "复用了输入",
+              "runtime": "调用或计算出错", "unsupported": "超出可求值范围", "limit": "超过求值限额",
+              "syntax": "语法错误"}
+    return [dict(path=path, reason=f"独立业务验收有 {count} 项{labels[reason]}，请核对需求和调用链。")
+            for (path, reason), count in groups.items()]
+
+
+def verify_delivery(row, files):
+    """Recompute the private result from the actual output, independent of model messages."""
+    final = row["steps"][-1]["acceptance"]
+    suite = ProjectSuite.parse(row["acceptance"], files)
+    expected = evaluate_project(files, suite)
+    if (suite.digest() != row["acceptance_sha256"] or expected["status"] != "passed"
+            or encode(expected) != encode(final)):
+        raise ValueError("The delivered project does not match its business checks.")
+
+
 def evaluate_project(files, suite, *, first=()):
     if suite is None:
         return dict(status="not_configured", passed=0, total=0, cases=[])

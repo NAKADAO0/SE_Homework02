@@ -1,0 +1,55 @@
+{
+  "targets": [
+    {
+      "path": "shop/order.py",
+      "function": "order_total",
+      "cases": [
+        {
+          "id": "zero",
+          "args": [
+            0
+          ],
+          "expected": 8
+        },
+        {
+          "id": "regular",
+          "args": [
+            40
+          ],
+          "expected": 48
+        },
+        {
+          "id": "below",
+          "args": [
+            99
+          ],
+          "expected": 107
+        },
+        {
+          "id": "threshold",
+          "args": [
+            100
+          ],
+          "expected": 100
+        },
+        {
+          "id": "above",
+          "args": [
+            101
+          ],
+          "expected": 101
+        },
+        {
+          "id": "member",
+          "args": [
+            30
+          ],
+          "kwargs": {
+            "member": true
+          },
+          "expected": 30
+        }
+      ]
+    }
+  ]
+}

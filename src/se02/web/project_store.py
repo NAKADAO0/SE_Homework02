@@ -11,7 +11,8 @@ import stat
 from threading import RLock
 from zipfile import BadZipFile, ZipFile
 
-from se02.projects.archive import MAX_TOTAL, digest
+from se02.projects.acceptance import verify_delivery
+from se02.projects.archive import MAX_CONTEXT, MAX_SELECTION, MAX_TEXT, MAX_TOTAL, digest
 from se02.projects.changes import file_delta
 from .errors import ApiError
 
@@ -64,6 +65,27 @@ def _check_download(path, size, checksum):
             hashed.update(piece)
         if stream.read(1) or hashed.hexdigest() != checksum:
             raise ApiError(409, _UNAVAILABLE)
+
+
+def _check_project_cases(row, package):
+    if "acceptance" not in row and "acceptance_sha256" not in row:
+        return
+    evidence = row["steps"][-1]["acceptance"]
+    if (evidence["status"] != "passed" or evidence["total"] != evidence["passed"]
+            or not evidence["total"] or evidence["suite_sha256"] != row["acceptance_sha256"]):
+        raise ValueError
+    if not package:
+        return
+    scope = row["scope"]
+    if not 1 <= len(scope) <= MAX_SELECTION or len(set(scope)) != len(scope):
+        raise ValueError
+    with ZipFile(BytesIO(package)) as archive:
+        entries = [archive.getinfo(name) for name in scope]
+        if (sum(f.file_size for f in entries) > MAX_CONTEXT or
+                any(f.file_size > MAX_TEXT for f in entries)):
+            raise ValueError
+        files = {f.filename: archive.read(f).decode("utf-8-sig") for f in entries}
+    verify_delivery(row, files)
 
 
 class ProjectStore:
@@ -173,7 +195,9 @@ class ProjectStore:
                             raise ValueError
                     else:
                         _check_download(folder / "project.zip", row["download_size"], row["download_sha256"])
-            except (ApiError, OSError, ValueError, TypeError, KeyError, IndexError, RecursionError):
+                    _check_project_cases(row, package)
+            except (ApiError, OSError, ValueError, TypeError, KeyError, IndexError, RecursionError,
+                    BadZipFile, RuntimeError):
                 row.update(status="failed", summary=_UNAVAILABLE, files=[], download_sha256=None)
                 return row, [], None
         return row, details, package

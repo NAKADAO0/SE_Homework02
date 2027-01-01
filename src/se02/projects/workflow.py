@@ -6,6 +6,7 @@ import time
 
 from se02.domain import ProviderError, ValidationError
 from se02.providers.telemetry import attempt_scope
+from .acceptance import ProjectSuite, evaluate_project, private_findings
 from .agents import ProjectAnalyst, ProjectCoder, ProjectFixer, ProjectReviewer
 from .changes import checked_text
 from .checks import integration_checks
@@ -29,10 +30,11 @@ class ProjectWorkflow:
         self.reviewer = ProjectReviewer(provider, secret)
         self.fixer = ProjectFixer(provider, secret)
 
-    def run(self, task, scope, *, additions=(), max_repairs=1, progress=None):
+    def run(self, task, scope, *, additions=(), max_repairs=1, progress=None, acceptance=None):
         checked_text(task, secret=self.secret, limit=6000)
         if type(max_repairs) is not int or not 0 <= max_repairs <= 2:
             raise ValidationError("最多可安排 0 至 2 次返工。")
+        suite = ProjectSuite.parse(acceptance, scope, self.secret) if acceptance is not None else None
         context = dict(task=task, files=dict(scope), new_paths=list(additions))
         steps, reasons, repairs = [], {}, 0
 
@@ -91,9 +93,13 @@ class ProjectWorkflow:
                 local = integration_checks(scope, files)
                 context["originals"] = {p: scope[p] for p, text in files.items() if text != scope[p]}
                 review = ask(self.reviewer)
-                issues = local + review["issues"]
+                evidence = evaluate_project(files, suite)
+                failures = private_findings(evidence)
+                issues = local + review["issues"] + failures
                 summary = review["summary"] if not local else "本机检查发现跨文件引用或语法问题。"
-                finish("revise" if issues else "pass", summary, issues,
+                if failures:
+                    summary = f"独立业务验收通过 {evidence['passed']}/{evidence['total']} 项。"
+                finish("revise" if issues else "pass", summary, issues, acceptance=evidence,
                        local=local, model_verdict=review["verdict"])
                 if not issues:
                     return result("succeeded", summary)

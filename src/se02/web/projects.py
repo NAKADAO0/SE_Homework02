@@ -8,9 +8,10 @@ from uuid import uuid4
 
 from se02.domain import ProviderError, ValidationError
 from se02.domain.base import utc_now
+from se02.projects.acceptance import ProjectSuite
 from se02.projects.archive import LIMITS, ProjectZip, digest, selection
 from se02.projects.changes import checked_text, keys
-from se02.projects.example import DEMO_FILES, DEMO_TASK, ExampleProvider, sample
+from se02.projects.example import DEMO_FILES, DEMO_TASK, ExampleProvider, sample, sample_acceptance
 from se02.projects.workflow import ProjectWorkflow
 from .errors import ApiError
 from .project_store import ProjectStore
@@ -65,7 +66,11 @@ class ProjectJobs(ProjectStore):
 
     def prepare(self, body, provider_factory):
         try:
-            if isinstance(body, dict) and set(body) == {"example"} and body["example"] is True:
+            if not isinstance(body, dict):
+                raise ValidationError("无效的项目任务。")
+            optional = tuple(key for key in ("acceptance",) if key in body)
+            if body.get("example") is True:
+                keys(body, ("example", *optional))
                 raw = sample()
                 archive, fingerprint, kind = ProjectZip.read(raw, secret=self.settings.api_key), digest(raw), "zip"
                 name, task, files, additions, limit = "shop.zip", DEMO_TASK, list(DEMO_FILES), [], 1
@@ -73,7 +78,7 @@ class ProjectJobs(ProjectStore):
             else:
                 direct = isinstance(body, dict) and "uploads" in body
                 source = ("uploads",) if direct else ("archive", "filename")
-                keys(body, (*source, "sha256", "files", "task", "additions", "max_repairs"))
+                keys(body, (*source, "sha256", "files", "task", "additions", "max_repairs", *optional))
                 if provider_factory is None:
                     raise ApiError(400, "在线修改需要先配置模型和服务端密钥。")
                 secret = self.settings.api_key
@@ -101,6 +106,10 @@ class ProjectJobs(ProjectStore):
                        filename=name, task=task, status="pending", input_sha256=fingerprint, source_kind=kind,
                        count=len(archive.catalog()), selected=len(files), additions=additions,
                        summary="等待开始", max_repairs=limit, repairs=0, files=[], steps=[])
+            if "acceptance" in body or mode == "demo":
+                raw_cases = body["acceptance"] if "acceptance" in body else sample_acceptance()
+                suite = ProjectSuite.parse(raw_cases, scope, self.settings.api_key)
+                row.update(acceptance=raw_cases, acceptance_sha256=suite.digest(), scope=list(scope))
             self.create(row)
             return row["id"], partial(self._execute, row, archive, scope, provider_factory)
         except ValidationError as error:
@@ -115,7 +124,7 @@ class ProjectJobs(ProjectStore):
         try:
             workflow = ProjectWorkflow(factory(), secret=self.settings.api_key)
             result = workflow.run(row["task"], scope, additions=row["additions"],
-                                  max_repairs=row["max_repairs"], progress=progress)
+                                  max_repairs=row["max_repairs"], progress=progress, acceptance=row.get("acceptance"))
             self.finish(row, archive, scope, result)
             return
         except ValidationError as error:
