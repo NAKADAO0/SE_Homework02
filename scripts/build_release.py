@@ -16,6 +16,13 @@ import zipfile
 MAX_BYTES = 200 * 1024 * 1024
 ROOT_FILES = {"README.md", "Design.md", "Desgin.md", "pyproject.toml", ".gitignore", "config.example.toml"}
 TREES = {"src", "tests", "examples", "docs"}
+PUBLISHED_NOTES = {
+    "工程笔记/README.md",
+    "工程笔记/01-四个角色如何交接.md",
+    "工程笔记/02-流程编排与返工控制.md",
+    "工程笔记/03-独立验收与问题定位.md",
+    "工程笔记/04-跨文件补丁与项目交付.md",
+}
 EXTENSIONS = {".py", ".md", ".toml", ".json", ".txt"}
 BLOCKED = {"private", "runs", ".git", ".venv", "venv", "__pycache__", "node_modules", "dist", "build"}
 SECRET_NAME = re.compile(r"(?:^|[_.-])(?:secrets?|credentials?|tokens?|passwords?|api[_-]?keys?)(?:$|[_.-])", re.I)
@@ -31,6 +38,7 @@ def allowed(relative: Path) -> bool:
     if any(".env" in part.lower() or SECRET_NAME.search(part) for part in parts):
         return False
     return (relative.as_posix() in ROOT_FILES
+            or relative.as_posix() in PUBLISHED_NOTES
             or relative.as_posix() in {"scripts/build_release.py", "scripts/check_workbench.py"}
             or (len(parts) >= 3 and parts[:2] == ("docs", "screenshots") and relative.suffix.lower() == ".png")
             or (len(parts) >= 5 and parts[:4] == ("src", "se02", "web", "static")
@@ -56,7 +64,9 @@ def build(project_root: Path, output: Path) -> Path:
             if path.is_symlink() or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                 continue
             if path.is_dir():
-                if (relative.parts[0] in TREES | {"scripts"}
+                if relative.as_posix() == "工程笔记":
+                    visit(path)
+                elif (relative.parts[0] in TREES | {"scripts"}
                         and not any(p.lower() in BLOCKED or ".env" in p.lower()
                                     or SECRET_NAME.search(p) or p.lower().endswith(".egg-info")
                                     for p in relative.parts)):
