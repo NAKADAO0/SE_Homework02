@@ -23,7 +23,8 @@ class PackagingTests(unittest.TestCase):
         for name in ("README.md", "Design.md", "Desgin.md", ".gitignore", "src/pkg/__init__.py",
                      "docs/screenshots/project-review.png", "docs/WALKTHROUGH.md",
                      "tests/test_sample.py", "examples/demo.py", "docs/guide.md",
-                     "config.example.toml", "scripts/build_release.py"):
+                     "config.example.toml", "scripts/build_release.py",
+                     "工程笔记/README.md", "工程笔记/01-四个角色如何交接.md"):
             self.write(name, "# sample\n")
         self.output = self.root / "dist" / "SE_02-source.zip"
 
@@ -40,7 +41,7 @@ class PackagingTests(unittest.TestCase):
         for name in ("unknown.py", "src/pkg/unknown.exe", "docs/.env.production",
                      "docs/settings.env", "docs/private/notes.md", "runs/result.py", "release/live-log.json",
                      "src/pkg/__pycache__/cache.py", "docs/old.zip", "docs/secret.md",
-                     "docs/ITERATIONS.md"):
+                     "docs/ITERATIONS.md", "工程笔记/草稿.md", "工程笔记/草稿/README.md"):
             self.write(name, "do not distribute")
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -50,7 +51,8 @@ class PackagingTests(unittest.TestCase):
             expected = {"pyproject.toml", "README.md", "Design.md", "Desgin.md", ".gitignore",
                         "docs/screenshots/project-review.png", "docs/WALKTHROUGH.md",
                         "src/pkg/__init__.py", "tests/test_sample.py", "examples/demo.py",
-                        "docs/guide.md", "config.example.toml", "scripts/build_release.py"}
+                        "docs/guide.md", "config.example.toml", "scripts/build_release.py",
+                        "工程笔记/README.md", "工程笔记/01-四个角色如何交接.md"}
             self.assertEqual(names, expected | {"MANIFEST.json"})
             manifest = json.loads(archive.read("MANIFEST.json"))
             self.assertEqual(manifest["version"], "1.2.3")
