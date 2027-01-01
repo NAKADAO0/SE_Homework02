@@ -54,10 +54,19 @@ class ProjectAgent:
         if not isinstance(values, list) or len(values) > 64:
             raise ValidationError("文件清单格式错误或超出限制。")
         for item in values:
-            keys(item, ("path", field))
+            optional = ()
+            if field == "reason" and isinstance(item, dict):
+                optional = tuple(k for k in ("line", "severity") if k in item)
+            keys(item, ("path", field, *optional))
             if not isinstance(item["path"], str) or item["path"] not in context["files"]:
                 raise ValidationError("角色返回了未选择的路径。")
             self.text(item[field])
+            if "line" in item:
+                line_count = len(context["files"][item["path"]].splitlines())
+                if type(item["line"]) is not int or not 1 <= item["line"] <= line_count:
+                    raise ValidationError("复审行号不在当前文件内。")
+            if "severity" in item and item["severity"] not in ("major", "blocker"):
+                raise ValidationError("复审问题等级无效。")
 
 
 class ProjectAnalyst(ProjectAgent):
@@ -67,12 +76,18 @@ class ProjectAnalyst(ProjectAgent):
         "together to meet the task, including necessary test changes. Read-only context needs no step. "
         "Include each file that must actually change exactly once, including explicit new_paths. "
         "If the supplied scope cannot meet the task, explain why and return empty steps. "
-        'Shape: {"summary":"goal and cross-file dependencies","steps":[{"path":"exact path","action":"specific edit"}]}.'
+        "Use the static dependencies as hints. Map the business rules to the affected definitions, callers "
+        "and tests. Include every planned path in at least one rule. Use 1 to 16 rules. "
+        'Shape: {"summary":"goal and dependencies","steps":[{"path":"exact path","action":"specific edit"}],'
+        '"requirements":[{"rule":"observable outcome","paths":["exact path"]}]}.'
     )
 
     def run(self, context):
         doc = self.request(context)
-        keys(doc, ("summary", "steps"))
+        fields = ("summary", "steps")
+        if isinstance(doc, dict) and "requirements" in doc:
+            fields += ("requirements",)
+        keys(doc, fields)
         self.text(doc["summary"])
         self.items(doc["steps"], "action", context)
         paths = {i["path"] for i in doc["steps"]}
@@ -80,6 +95,22 @@ class ProjectAnalyst(ProjectAgent):
             raise ValidationError("没有可执行的修改计划。请核对目标和所选文件。")
         if len(paths) != len(doc["steps"]) or not set(context["new_paths"]) <= paths:
             raise ValidationError("计划包含重复文件或遗漏了指定的新增文件。")
+        if "requirements" in doc:
+            rules = doc["requirements"]
+            if not isinstance(rules, list) or not 1 <= len(rules) <= 16:
+                raise ValidationError("需求清单应含 1 到 16 条可核对的规则。")
+            covered = set()
+            for rule in rules:
+                keys(rule, ("rule", "paths"))
+                checked_text(rule["rule"], limit=480, secret=self.secret)
+                affected = rule["paths"]
+                if (not isinstance(affected, list) or not affected
+                        or not all(isinstance(p, str) and p in context["files"] for p in affected)
+                        or len(set(affected)) != len(affected)):
+                    raise ValidationError("需求关联了未选择或重复的文件。")
+                covered.update(affected)
+            if not paths <= covered:
+                raise ValidationError("需求清单未覆盖所有计划内文件。")
         return doc
 
 
@@ -97,6 +128,7 @@ class ProjectCoder(ProjectAgent):
 
     instructions = (
         "Implement every step in project.plan against the CURRENT files. Edit all planned files in one batch. "
+        "Explain which requirement each edit implements in reason. The host computes exact line spans. "
     ) + edit_rules
 
     def run(self, context):
@@ -127,7 +159,9 @@ class ProjectReviewer(ProjectAgent):
         "under originals. Do not demand optional refactoring. Use pass only when the task is satisfied and issues "
         "is empty. For a concrete error use revise and at least one issue with its exact path. "
         'Shape: {"verdict":"pass","summary":"brief conclusion","issues":[]}. '
-        'For revise each issue has exactly {"path":"exact path","reason":"specific remaining fix"}.'
+        'For revise each issue has {"path":"exact path","reason":"specific remaining fix"}. '
+        'Optionally include integer line (1-based on the current file) and severity "major" or "blocker". '
+        'Reserve blocker for broken interfaces or incorrect results.'
     )
 
     def run(self, context):

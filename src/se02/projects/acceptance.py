@@ -122,12 +122,14 @@ def private_findings(evidence):
     for case in evidence["cases"]:
         if case["status"] != "passed":
             key = case["path"], case["reason"]
-            groups[key] = groups.get(key, 0) + 1
+            groups.setdefault(key, []).append(case)
     labels = {"mismatch": "返回值或类型不符", "mutation": "修改了输入", "alias": "复用了输入",
               "runtime": "调用或计算出错", "unsupported": "超出可求值范围", "limit": "超过求值限额",
               "syntax": "语法错误"}
-    return [dict(path=path, reason=f"独立业务验收有 {count} 项{labels[reason]}，请核对需求和调用链。")
-            for (path, reason), count in groups.items()]
+    return [dict(path=path, kind=reason, identity=reason, case_ids=[c["id"] for c in cases],
+                 affected=list(dict.fromkeys(v["path"] for c in cases for v in c["calls"])),
+                 reason=f"独立业务验收有 {len(cases)} 项{labels[reason]}，请核对需求和调用链。")
+            for (path, reason), cases in groups.items()]
 
 
 def verify_delivery(row, files):

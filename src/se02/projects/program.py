@@ -133,7 +133,7 @@ class Execution:
         if depth >= 12 or self.count > 128:
             raise Limit
         fn, sig, constants, linked = self.program.function(path, name)
-        site = dict(path=path, function=name, line=fn.lineno)
+        site = dict(path=path, function=name[:128], line=fn.lineno)
         if site not in self.calls and len(self.calls) < 16:
             self.calls.append(site)
         bound = sig.bind(*args, **kwargs)

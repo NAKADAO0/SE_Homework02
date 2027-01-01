@@ -6,10 +6,12 @@ import time
 
 from se02.domain import ProviderError, ValidationError
 from se02.providers.telemetry import attempt_scope
-from .acceptance import ProjectSuite, evaluate_project, private_findings
+from .acceptance import ProjectSuite
 from .agents import ProjectAnalyst, ProjectCoder, ProjectFixer, ProjectReviewer
 from .changes import checked_text
-from .checks import integration_checks
+from .checks import inspect_sources
+from .review import review_project
+from .trace import IssueLedger, link_summary, locations, requirements
 
 
 @dataclass
@@ -71,10 +73,15 @@ class ProjectWorkflow:
             changed = {p: text for p, text in context["files"].items() if text != scope[p]}
             return ProjectResult(status, summary, changed, {p: reasons[p] for p in changed}, steps, repairs)
 
+        baseline = inspect_sources(scope)
+        context["dependencies"] = link_summary(baseline.links)
         plan = context["plan"] = ask(self.analyst)
-        finish("done", plan["summary"], plan["steps"])
+        rules = context["requirements"] = requirements(plan)
+        ledger = IssueLedger(rules)
+        finish("done", plan["summary"], plan["steps"], requirements=rules, dependencies=context["dependencies"])
         planned = {item["path"] for item in plan["steps"]}
         while True:
+            prior = [item["id"] for item in ledger.open]
             try:
                 files, summary, notes = ask(self.coder if repairs == 0 else self.fixer)
                 missing = planned - {p for p, text in files.items() if text != scope[p]}
@@ -82,28 +89,25 @@ class ProjectWorkflow:
                     raise ValidationError("仍需修改计划内文件 " + "、".join(sorted(missing))[:600])
             except ValidationError as error:
                 # The batch was never installed. A retry sees the previous consistent snapshot.
-                finish("revise", str(error), [])
-                issues = [{"reason": str(error)}]
+                issues, _ = ledger.update([dict(source="patch", kind="invalid", reason=str(error),
+                                                severity="blocker")])
+                finish("revise", str(error), issues, addresses=prior)
                 summary = "本批修改未能完整应用。"
             else:
+                edits = [locations(context["files"][p], files[p], p, rules) | dict(action=note)
+                         for p, note in notes.items()]
                 context["files"] = files
                 context.pop("issues", None)
                 reasons.update(notes)
-                finish("done", summary, [dict(path=p, action=v) for p, v in notes.items()])
-                local = integration_checks(scope, files)
+                finish("done", summary, edits, addresses=prior)
                 context["originals"] = {p: scope[p] for p, text in files.items() if text != scope[p]}
-                review = ask(self.reviewer)
-                evidence = evaluate_project(files, suite)
-                failures = private_findings(evidence)
-                issues = local + review["issues"] + failures
-                summary = review["summary"] if not local else "本机检查发现跨文件引用或语法问题。"
-                if failures:
-                    summary = f"独立业务验收通过 {evidence['passed']}/{evidence['total']} 项。"
-                finish("revise" if issues else "pass", summary, issues, acceptance=evidence,
-                       local=local, model_verdict=review["verdict"])
+                inspection = review_project(scope, files, baseline, suite, lambda: ask(self.reviewer), ledger)
+                issues = inspection["items"]
+                summary = inspection["summary"]
+                finish(**inspection)
                 if not issues:
                     return result("succeeded", summary)
             if repairs >= max_repairs:
                 return result("needs_attention", summary)
             repairs += 1
-            context["issues"] = issues
+            context["issues"] = ledger.handoff()
