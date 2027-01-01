@@ -94,6 +94,22 @@ class CollaborationTraceTests(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 ProjectWorkflow(Script(PLAN, changes(RATE, CLIENT), invalid)).run(TASK, SCOPE)
 
+    def test_expected_type_error_is_not_an_accidental_call_site(self):
+        from se02.projects.checks import inspect_sources
+        definition = "def fee(n, *, unit): return n * unit"
+        test = ("import unittest\nfrom fees import fee\n"
+                "class FeeTest(unittest.TestCase):\n"
+                "    def test_keyword(self):\n"
+                "        with self.assertRaises(TypeError):\n"
+                "            fee(1, 2)\n"
+                "        fee(1, 2)\n")
+        report = inspect_sources({"fees.py": definition, "tests/test_fees.py": test})
+        self.assertEqual([issue["line"] for issue in report.findings], [7])
+        self.assertEqual([link["signature"] for link in report.links], ["expected_error", "mismatch"])
+        for ordinary in (test.replace("TypeError", "ValueError"), test.replace("test_keyword", "helper"),
+                         test.replace("unittest.TestCase", "object")):
+            self.assertEqual(len(inspect_sources({"fees.py": definition, "test_fees.py": ordinary}).findings), 2)
+
     def test_review_checks_overlap_and_merge_in_a_fixed_order(self):
         from se02.projects import review
         barrier = threading.Barrier(4, timeout=6)

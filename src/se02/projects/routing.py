@@ -31,15 +31,15 @@ class ScopeError(ValidationError):
 
 def _targets(issues, files, fallback):
     targets = set()
-    blockers = {r.get("path") for r in issues
-                if r["source"] in ("integration", "reviewer") and r["severity"] == "blocker"}
+    located = {r.get("path") for r in issues
+               if r["source"] in ("integration", "reviewer") and r["severity"] != "minor"}
     for issue in issues:
         if issue["source"] == "patch":
             targets.update(fallback)
         elif issue["source"] == "acceptance":
             chain = {issue["path"], *issue["affected"]}
             # Prefer a specifically identified defect over an entire observed call chain.
-            targets.update(blockers & chain or chain)
+            targets.update(located & chain or chain)
         else:
             targets.add(issue.get("path"))
     return [p for p in files if p in targets]

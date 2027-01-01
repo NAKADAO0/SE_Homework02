@@ -21,7 +21,7 @@ function createProjectReview({byId, node, sync, notice, openDiff, answer}) {
   };
   const source = {integration: "接口检查", reviewer: "集成复审", acceptance: "业务验收",
     analyst: "需求分析", patch: "应用修改"};
-  const labels = {matched: "参数匹配", mismatch: "参数不符", missing: "缺少定义", unknown: "无法静态判断",
+  const labels = {expected_error: "预期参数异常", matched: "参数匹配", mismatch: "参数不符", missing: "缺少定义", unknown: "无法静态判断",
     pass: "通过", revise: "退回", observed: "已统计", not_found: "未找到", passed: "通过",
     not_configured: "未配置", blocked: "待核验", failed: "未通过", error: "求值出错",
     blocker: "阻断", major: "重大", minor: "轻微", pending: "待处理", reviewed: "已复审",
@@ -192,7 +192,7 @@ function createProjectReview({byId, node, sync, notice, openDiff, answer}) {
     const {links, link_count, coverage} = step.trace;
     row(node("strong", "", "静态引用"), "共 " + link_count + " 处可定位的直接调用，显示 " + links.length + " 处。");
     for (const ref of links) {
-      row(badge(labels[ref.signature], ref.signature !== "matched"), link(ref.caller, ref.line),
+      row(badge(labels[ref.signature], !["matched", "expected_error"].includes(ref.signature)), link(ref.caller, ref.line),
         "→", link(ref.target, ref.definition), node("code", "", ref.name + "(" + ref.parameters.join(", ") + ")"),
         ref.positional + " 个位置参数" + (ref.keywords.length ? " · 关键字 " + ref.keywords.join("、") : ""));
     }

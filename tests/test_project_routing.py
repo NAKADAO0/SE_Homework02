@@ -146,8 +146,9 @@ class ProjectRoutingTests(unittest.TestCase):
         files = {p: SOURCE[p].replace(">= 100", ">= 90") for p in (ORDER, FEES)}
         plan = dict(summary="更新运费", steps=[dict(path=FEES, action="满 100 元免邮")])
         wrong = changes(patch(FEES, ">= 90", "> 100"))
+        # Reviewers may omit severity (which defaults to major). The location is still precise.
         revise = dict(verdict="revise", summary="退回", issues=[
-            dict(path=FEES, severity="blocker", reason="100 元边界处理错误")])
+            dict(path=FEES, reason="100 元边界处理错误")])
         script = Script(plan, wrong, revise, changes(patch(FEES, "> 100", ">= 100")), PASS)
         job = ProjectWorkflow(script).run("满 100 元免邮", files, max_repairs=2, acceptance=contract())
         self.assertEqual(job.steps[2]["route"]["targets"], [FEES])

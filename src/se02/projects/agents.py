@@ -166,7 +166,9 @@ class ProjectFixer(ProjectCoder):
     instructions = (
         "Fix the specific integration, review or patch problems in project.issues. Use the latest files in "
         "project.files. Prior rejected edits were never applied. Preserve good changes. Only change files "
-        "listed in project.repair_targets. Never edit other files. Address the cited issue IDs in reason. "
+        "listed in project.repair_targets. This list is a ceiling, not a requirement to edit every path. "
+        "An acceptance path identifies a failing entry point; its defect can be in a callee. "
+        "Preserve passing callers. Never edit other files. Address the cited issue IDs in reason. "
         "A later requirement in project.task takes precedence over the original plan. "
     ) + ProjectCoder.edit_rules
 

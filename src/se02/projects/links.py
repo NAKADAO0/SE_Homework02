@@ -4,6 +4,12 @@ import ast
 from pathlib import PurePosixPath
 
 
+def is_test_path(path):
+    p = PurePosixPath(path)
+    return (p.suffix == ".py" and (p.stem.startswith("test_") or p.stem.endswith("_test")
+                                   or any(s in ("tests", "test") for s in p.parts[:-1])))
+
+
 def module_name(path):
     parts = PurePosixPath(path).with_suffix("").parts
     return parts[:-1] if parts[-1] == "__init__" else parts

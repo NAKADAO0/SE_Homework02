@@ -1,9 +1,9 @@
 """Host-derived links and line numbers for a project run. No model-supplied diffs."""
 
 import ast
-from pathlib import PurePosixPath
 
 from .changes import file_delta
+from .links import is_test_path
 
 
 def requirements(plan):
@@ -66,12 +66,6 @@ def locations(before, after, path, rules):
                 symbols=names)
 
 
-def _test_path(path):
-    p = PurePosixPath(path)
-    return (p.suffix == ".py" and (p.stem.startswith("test_") or p.stem.endswith("_test")
-                                   or any(s in ("tests", "test") for s in p.parts[:-1])))
-
-
 def _assertions(path, text):
     tree = _parse(path, text)
     if not tree:
@@ -84,7 +78,7 @@ def _assertions(path, text):
 def coverage(original, files):
     """Count visible test references, never infer that a test was run."""
     tests = [dict(path=p, assertions=_assertions(p, text), previous=_assertions(p, original[p]),
-                  changed=text != original[p]) for p, text in files.items() if _test_path(p)]
+                  changed=text != original[p]) for p, text in files.items() if is_test_path(p)]
     return dict(tests=tests, changed=sum(t["changed"] for t in tests))
 
 

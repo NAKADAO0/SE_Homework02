@@ -7,7 +7,7 @@ import json
 from pathlib import PurePosixPath
 import tomllib
 
-from .links import direct_call, imports, module_name
+from .links import direct_call, imports, is_test_path, module_name
 
 
 def _signature(node):
@@ -66,6 +66,34 @@ class Inspection:
     links: list
 
 
+def _expecting_type_error(path, tree):
+    """Only the direct, single call of a unittest TypeError check is a negative example."""
+    if not is_test_path(path) or not any(
+        isinstance(node, ast.Import) and any(i.name == "unittest" and not i.asname for i in node.names)
+        for node in tree.body
+    ):
+        return
+    for cls in tree.body:
+        if not isinstance(cls, ast.ClassDef) or not any(
+            isinstance(base, ast.Attribute) and base.attr == "TestCase"
+            and isinstance(base.value, ast.Name) and base.value.id == "unittest" for base in cls.bases
+        ):
+            continue
+        for method in cls.body:
+            if not isinstance(method, ast.FunctionDef) or not method.name.startswith("test"):
+                continue
+            for stmt in method.body:
+                if not isinstance(stmt, ast.With) or len(stmt.items) != 1 or len(stmt.body) != 1:
+                    continue
+                guard, body = stmt.items[0].context_expr, stmt.body[0]
+                if (isinstance(guard, ast.Call) and isinstance(guard.func, ast.Attribute)
+                        and isinstance(guard.func.value, ast.Name) and guard.func.value.id == "self"
+                        and guard.func.attr == "assertRaises" and len(guard.args) == 1
+                        and isinstance(guard.args[0], ast.Name) and guard.args[0].id == "TypeError"
+                        and isinstance(body, ast.Expr) and isinstance(body.value, ast.Call)):
+                    yield body.value
+
+
 def _dependencies(path, module, modules, names, definitions, inspection):
     """Bind direct calls to signatures and preserve evidence for each selected caller."""
     bindings = {}
@@ -81,6 +109,7 @@ def _dependencies(path, module, modules, names, definitions, inspection):
             else:
                 bindings[alias] = target, name
 
+    expected = set(_expecting_type_error(path, module.tree))
     for call in ast.walk(module.tree):
         if not isinstance(call, ast.Call):
             continue
@@ -100,7 +129,10 @@ def _dependencies(path, module, modules, names, definitions, inspection):
                 signature.bind(*([None] * len(call.args)), **dict.fromkeys(keywords))
                 status = "matched"
             except TypeError:
-                status, problem = "mismatch", f"调用 {target} 的 {name[:128]} 时，实参与函数签名不匹配。"
+                if call in expected:
+                    status = "expected_error"
+                else:
+                    status, problem = "mismatch", f"调用 {target} 的 {name[:128]} 时，实参与函数签名不匹配。"
         if problem:
             inspection.findings.append(dict(path=path, line=call.lineno, kind="interface",
                                             target=target, symbol=name[:128], reason=problem))
